@@ -1,0 +1,74 @@
+# Reusable Fedora build/dev environment for Voxa (Rust + PJSIP 2.18 with video).
+# Build: podman build -f deploy/Containerfile -t voxa-dev .
+# Use:   podman run --rm -it --network host -v "$PWD":/workspace voxa-dev
+FROM fedora:latest
+
+ARG PJPROJECT_TAG=2.18
+
+RUN dnf install -y --setopt=install_weak_deps=False \
+      alsa-lib-devel \
+      ca-certificates \
+      cmake \
+      fontconfig-devel \
+      freetype-devel \
+      gcc \
+      gcc-c++ \
+      git \
+      kernel-headers \
+      libX11-devel \
+      libXcursor-devel \
+      libXi-devel \
+      libXrandr-devel \
+      libglvnd-devel \
+      libsamplerate-devel \
+      libuuid-devel \
+      libv4l-devel \
+      libvpx-devel \
+      libxcb-devel \
+      libxkbcommon-devel \
+      libyuv-devel \
+      make \
+      mesa-libEGL-devel \
+      mesa-libGL-devel \
+      openh264-devel \
+      openssl-devel \
+      opus-devel \
+      pkgconf-pkg-config \
+      rust \
+      cargo \
+      wayland-devel \
+      zlib-devel \
+ && dnf clean all
+
+RUN git clone --depth 1 --branch "${PJPROJECT_TAG}" \
+      https://github.com/pjsip/pjproject.git /tmp/pjproject \
+ && cmake -S /tmp/pjproject -B /tmp/pjproject-build \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX=/usr/local \
+      -DBUILD_SHARED_LIBS=ON \
+      -DBUILD_TESTING=OFF \
+      -DPJ_WITH_CXX=ON \
+      -DPJ_BUILD_PJSUA2=OFF \
+      -DPJMEDIA_WITH_VIDEO=ON \
+      -DPJMEDIA_WITH_LIBYUV=ON \
+      -DPJMEDIA_WITH_OPEN_H264_CODEC=ON \
+      -DPJMEDIA_WITH_VPX_CODEC=ON \
+      -DPJMEDIA_WITH_OPUS_CODEC=ON \
+      -DPJMEDIA_WITH_VIDEODEV_V4L2=ON \
+      -DPJMEDIA_WITH_VIDEODEV_SDL=OFF \
+      -DPJMEDIA_WITH_FFMPEG=OFF \
+      -DPJMEDIA_WITH_SRTP=OFF \
+      -DPJMEDIA_WITH_AUDIODEV_ALSA=ON \
+ && cmake --build /tmp/pjproject-build -j"$(nproc)" \
+ && cmake --install /tmp/pjproject-build \
+ && printf '/usr/local/lib\n/usr/local/lib64\n' > /etc/ld.so.conf.d/voxa-local.conf \
+ && ldconfig \
+ && rm -rf /tmp/pjproject /tmp/pjproject-build
+
+ENV PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig
+ENV LD_LIBRARY_PATH=/usr/local/lib:/usr/local/lib64
+
+WORKDIR /workspace
+COPY . .
+
+CMD ["cargo", "run", "-p", "voxa-app"]
