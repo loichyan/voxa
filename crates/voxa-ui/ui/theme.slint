@@ -1,0 +1,55 @@
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+
+    out property <color> bg: dark ? #141413 : #f6f6f4;
+    out property <color> surface: dark ? #1c1c1b : #ffffff;
+    out property <color> raised: dark ? #262624 : #efefec;
+    out property <color> hover: dark ? #2f2f2d : #e6e6e2;
+    out property <color> pressed: dark ? #383835 : #dcdcd7;
+
+    out property <color> ink: dark ? #ecebe8 : #1d1c1a;
+    out property <color> ink-2: dark ? #a9a7a1 : #5c5a55;
+    out property <color> ink-3: dark ? #8a8882 : #75736d;
+    out property <color> line: dark ? #ffffff1f : #1d1c1a1f;
+
+    out property <color> accent: dark ? #7ab8f5 : #005fb8;
+    out property <color> accent-ink: dark ? #0b1626 : #ffffff;
+    out property <color> accent-soft: dark ? #7ab8f529 : #005fb81a;
+
+    out property <color> danger: #c93a32;
+    out property <color> danger-ink: #ffffff;
+    out property <color> danger-soft: dark ? #c93a3233 : #c93a321a;
+    out property <color> danger-text: dark ? #f08a84 : #b3261e;
+
+    out property <color> success: dark ? #57c28a : #1f8a55;
+
+    out property <color> video-bg: #0e0e0d;
+    out property <color> video-ink: #d8d6d0;
+    out property <color> video-ink-2: #9a988f;
+
+    out property <color> toggle-off: dark ? #4a4946 : #c9c8c3;
+
+    out property <length> s1: 4px;
+    out property <length> s2: 8px;
+    out property <length> s3: 12px;
+    out property <length> s4: 16px;
+    out property <length> s5: 24px;
+    out property <length> s6: 32px;
+
+    out property <length> r-sm: 6px;
+    out property <length> r-md: 8px;
+    out property <length> r-lg: 12px;
+
+    out property <length> fs-meta: 12px;
+    out property <length> fs-label: 13px;
+    out property <length> fs-body: 14px;
+    out property <length> fs-title: 16px;
+    out property <length> fs-display: 20px;
+
+    out property <length> control-h: 34px;
+
+    out property <duration> m-in: 130ms;
+    out property <duration> m-press: 100ms;
+}

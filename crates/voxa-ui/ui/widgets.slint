@@ -1,37 +1,113 @@
-import { LineEdit, Switch } from "std-widgets.slint";
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component Divider inherits Rectangle {
+    in property <bool> vertical: false;
+
+    horizontal-stretch: root.vertical ? 0 : 1;
+    vertical-stretch: root.vertical ? 1 : 0;
+    min-width: root.vertical ? 1px : 0px;
+    max-width: root.vertical ? 1px : 100000px;
+    min-height: root.vertical ? 0px : 1px;
+    max-height: root.vertical ? 100000px : 1px;
+    background: Theme.line;
+}
+
+export component SectionLabel inherits Text {
+    color: Theme.ink-2;
+    font-size: Theme.fs-label;
+    font-weight: 600;
+}
 
 export component SoftButton inherits Rectangle {
     in property <string> text;
+    in property <image> icon;
+    in property <bool> icon-only: false;
     in property <bool> primary: false;
     in property <bool> danger: false;
-    in property <bool> active: false;
+    in property <bool> checked: false;
     in property <bool> enabled: true;
     in property <length> min-button-width: 0px;
 
     callback clicked();
 
-    min-width: root.min-button-width;
-    min-height: 36px;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: !root.enabled ? #2a3442
-        : root.danger ? #c04b56
-        : root.primary || root.active ? #56aef2
-        : #334558;
-    background: !root.enabled ? #1a222d
-        : root.danger ? (touch.pressed ? #8f2d35 : touch.has-hover ? #b43a44 : #a7353f)
-        : root.primary || root.active ? (touch.pressed ? #2f80c0 : touch.has-hover ? #4aa3e8 : #3b93dc)
-        : (touch.pressed ? #243140 : touch.has-hover ? #26384a : #1e2a38);
+    property <color> label-color: !root.enabled ? Theme.ink-3
+        : root.danger ? Theme.danger-ink
+        : root.primary ? Theme.accent-ink
+        : root.checked ? Theme.accent
+        : Theme.ink;
 
-    Text {
-        text: root.text;
-        font-size: 14px;
-        font-weight: root.primary || root.active ? 600 : 400;
-        color: !root.enabled ? #7f8c9b
-            : root.primary || root.active ? #08131f
-            : #e6eef7;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    min-width: root.icon-only ? Theme.control-h : max(root.min-button-width, inner.preferred-width);
+    preferred-width: root.icon-only ? Theme.control-h : max(root.min-button-width, inner.preferred-width);
+    height: Theme.control-h;
+    border-radius: Theme.r-md;
+    border-width: root.primary || root.danger ? 0px : 1px;
+    border-color: !root.enabled ? Theme.line
+        : root.checked ? Theme.accent.with-alpha(0.4)
+        : Theme.line;
+    background: !root.enabled ? Theme.raised
+        : root.danger ? (touch.pressed ? Theme.danger.darker(0.2) : touch.has-hover ? Theme.danger.darker(0.1) : Theme.danger)
+        : root.primary ? (touch.pressed ? (Theme.dark ? Theme.accent.darker(0.15) : Theme.accent.darker(0.2)) : touch.has-hover ? (Theme.dark ? Theme.accent.brighter(0.1) : Theme.accent.darker(0.1)) : Theme.accent)
+        : root.checked ? (touch.pressed ? Theme.accent.with-alpha(0.28) : touch.has-hover ? Theme.accent.with-alpha(0.22) : Theme.accent-soft)
+        : (touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : Theme.raised);
+    transform-scale: touch.pressed ? 0.97 : 1.0;
+
+    animate background, border-color {
+        duration: Theme.m-in;
+        easing: cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    animate transform-scale {
+        duration: Theme.m-press;
+        easing: cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    inner := HorizontalLayout {
+        alignment: center;
+        padding-left: root.icon-only ? 0px : 14px;
+        padding-right: root.icon-only ? 0px : 14px;
+        spacing: 6px;
+
+        if root.icon.width > 0 : VerticalLayout {
+            alignment: center;
+            Image {
+                width: 16px;
+                height: 16px;
+                source: root.icon;
+                colorize: root.label-color;
+            }
+        }
+
+        if !root.icon-only : Text {
+            text: root.text;
+            font-size: Theme.fs-body;
+            font-weight: root.primary || root.danger || root.checked ? 600 : 500;
+            color: root.label-color;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+
+        key-pressed(event) => {
+            if root.enabled && (event.text == " " || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
     }
 
     touch := TouchArea {
@@ -39,39 +115,143 @@ export component SoftButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+
+    Rectangle {
+        visible: fs.has-focus;
+        x: -2px;
+        y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        border-radius: Theme.r-md + 2px;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
+}
+
+export component Toggle inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <string> label;
+
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.checked ? Theme.accent : Theme.toggle-off;
+
+    animate background {
+        duration: Theme.m-in;
+        easing: cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        root.checked = !root.checked;
+    }
+
+    thumb := Rectangle {
+        x: root.checked ? 19px : 3px;
+        y: 3px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: #ffffff;
+
+        animate x {
+            duration: Theme.m-in;
+            easing: cubic-bezier(0.4, 0, 0.2, 1);
+        }
+    }
+
+    fs := FocusScope {
+        focus-on-click: false;
+
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.checked = !root.checked;
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.checked = !root.checked; }
+    }
+
+    Rectangle {
+        visible: fs.has-focus;
+        x: -2px;
+        y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        border-radius: 12px;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
 }
 
 export component LabeledSwitch inherits HorizontalLayout {
     in property <string> label;
+    in property <string> hint;
     in-out property <bool> checked;
 
-    spacing: 8px;
+    height: 32px;
+    spacing: Theme.s2;
+
     Text {
         text: root.label;
-        color: #d7e3ef;
-        font-size: 14px;
+        color: Theme.ink;
+        font-size: Theme.fs-body;
         vertical-alignment: center;
-        horizontal-stretch: 1;
     }
-    Switch {
-        checked <=> root.checked;
+    if root.hint != "" : Text {
+        text: root.hint;
+        color: Theme.ink-3;
+        font-size: Theme.fs-meta;
+        vertical-alignment: center;
+    }
+    Rectangle { horizontal-stretch: 1; }
+    VerticalLayout {
+        alignment: center;
+        Toggle {
+            label: root.label;
+            checked <=> root.checked;
+        }
     }
 }
 
 export component FormField inherits VerticalLayout {
     in property <string> label;
+    in property <string> hint;
     in property <string> placeholder;
     in property <bool> password: false;
     in-out property <string> value;
 
     spacing: 6px;
-    Text {
-        text: root.label;
-        color: #9fb0c3;
-        font-size: 13px;
+
+    HorizontalLayout {
+        spacing: 6px;
+        Text {
+            text: root.label;
+            color: Theme.ink-2;
+            font-size: Theme.fs-label;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+        if root.hint != "" : Text {
+            text: root.hint;
+            color: Theme.ink-3;
+            font-size: Theme.fs-meta;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }
     }
+
     LineEdit {
-        height: 36px;
+        height: Theme.control-h;
         text <=> root.value;
         placeholder-text: root.placeholder;
         input-type: root.password ? InputType.password : InputType.text;

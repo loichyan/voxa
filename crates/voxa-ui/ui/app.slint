@@ -1,10 +1,12 @@
-import { Palette } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { CallStage } from "call_stage.slint";
 import { ChatPanel } from "chat_panel.slint";
 import { ConfigForm } from "config_form.slint";
 import { Sidebar } from "sidebar.slint";
 import { CallState, ChatMessageView, ConfigState, PeerRow, SessionState } from "state.slint";
+import { Theme } from "theme.slint";
 import { StatusBanner, TopStatusBar } from "top_bar.slint";
+import { Divider } from "widgets.slint";
 
 export { PeerRow, ChatMessageView, ConfigState, SessionState, CallState }
 
@@ -14,22 +16,23 @@ export component AppWindow inherits Window {
     preferred-height: 760px;
     min-width: 960px;
     min-height: 640px;
-    background: #0d141d;
-    default-font-size: 14px;
-
-    init => {
-        Palette.color-scheme = ColorScheme.dark;
-    }
+    background: Theme.bg;
+    default-font-size: Theme.fs-body;
 
     if ConfigState.show-onboarding : Rectangle {
-        background: #0d141d;
+        background: Theme.bg;
 
-        VerticalLayout {
-            alignment: center;
-            padding: 24px;
+        onboarding-scroll := ScrollView {
+            width: 100%;
+            height: 100%;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, onboarding-form.preferred-height + 48px);
 
-            ConfigForm {
-                width: min(680px, parent.width - 48px);
+            onboarding-form := ConfigForm {
+                width: min(680px, max(320px, onboarding-scroll.visible-width - 48px));
+                height: self.preferred-height;
+                x: (onboarding-scroll.content-width - self.width) / 2;
+                y: max(24px, (onboarding-scroll.content-height - self.height) / 2);
                 title: "欢迎使用 Voxa";
                 subtitle: "完成首次启动设置，开始局域网直连或 SIP PBX 注册。";
                 save-label: "保存并启动";
@@ -39,14 +42,19 @@ export component AppWindow inherits Window {
     }
 
     if !ConfigState.show-onboarding : Rectangle {
-        background: #0d141d;
+        background: Theme.bg;
 
         VerticalLayout {
             spacing: 0px;
 
             TopStatusBar {}
+            Divider {}
 
-            if SessionState.status-banner != "" : StatusBanner {}
+            if SessionState.status-banner != "" : VerticalLayout {
+                spacing: 0px;
+                StatusBanner {}
+                Divider {}
+            }
 
             HorizontalLayout {
                 vertical-stretch: 1;
@@ -56,7 +64,11 @@ export component AppWindow inherits Window {
                     focus-chat => { chat-panel.focus-input(); }
                 }
 
+                Divider { vertical: true; }
+
                 CallStage {}
+
+                Divider { vertical: true; }
 
                 chat-panel := ChatPanel {}
             }
@@ -64,13 +76,22 @@ export component AppWindow inherits Window {
     }
 
     if ConfigState.settings-open : Rectangle {
-        background: #000a;
-        VerticalLayout {
-            alignment: center;
-            padding: 24px;
+        background: #0008;
+        TouchArea {}
 
-            ConfigForm {
-                width: min(680px, parent.width - 48px);
+        settings-scroll := ScrollView {
+            width: 100%;
+            height: 100%;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, settings-form.preferred-height + 48px);
+
+            settings-form := ConfigForm {
+                width: min(680px, max(320px, settings-scroll.visible-width - 48px));
+                height: self.preferred-height;
+                x: (settings-scroll.content-width - self.width) / 2;
+                y: max(24px, (settings-scroll.content-height - self.height) / 2);
+                drop-shadow-blur: 24px;
+                drop-shadow-color: #00000040;
                 title: "设置";
                 subtitle: "修改账户、媒体或 NAT 配置。保存后应用将重新启动会话。";
                 save-label: "保存并应用";

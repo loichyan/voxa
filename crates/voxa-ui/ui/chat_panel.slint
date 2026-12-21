@@ -1,62 +1,57 @@
 import { ScrollView, TextEdit } from "std-widgets.slint";
+import { Icons } from "icons.slint";
 import { SessionState } from "state.slint";
-import { SoftButton } from "widgets.slint";
+import { Theme } from "theme.slint";
+import { Divider, SoftButton } from "widgets.slint";
 
 export component ChatPanel inherits Rectangle {
     public function focus-input() {
         chat-editor.focus();
     }
 
-    width: 360px;
-    background: #101923;
-    border-width: 1px;
-    border-color: #223144;
+    width: 340px;
+    background: Theme.surface;
 
     VerticalLayout {
         spacing: 0px;
 
         Rectangle {
-            height: 56px;
-            background: #121c27;
-            border-width: 1px;
-            border-color: #223144;
+            height: 48px;
+            background: Theme.surface;
             HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                spacing: 8px;
-                alignment: center;
+                padding-left: Theme.s4;
+                padding-right: Theme.s4;
+                spacing: Theme.s2;
                 Text {
-                    text: "Markdown 聊天";
-                    color: #f0f6fc;
-                    font-size: 16px;
+                    text: SessionState.selected-peer == "" ? "聊天" : SessionState.selected-peer;
+                    color: SessionState.selected-peer == "" ? Theme.ink-3 : Theme.ink;
+                    font-size: Theme.fs-title;
                     font-weight: 600;
-                    vertical-alignment: center;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                Text {
-                    text: SessionState.selected-peer == "" ? "未选择联系人" : SessionState.selected-peer;
-                    color: #8fa3b8;
-                    font-size: 12px;
+                    overflow: elide;
                     vertical-alignment: center;
                 }
             }
         }
 
+        Divider {}
+
         Rectangle {
             vertical-stretch: 1;
-            background: #0d141d;
+            background: Theme.surface;
+
             ScrollView {
                 width: 100%;
                 height: 100%;
 
                 VerticalLayout {
-                    padding: 12px;
-                    spacing: 10px;
+                    padding: Theme.s4;
+                    spacing: Theme.s3;
+                    alignment: start;
 
                     if SessionState.selected-peer == "" || SessionState.messages.length == 0 : Text {
-                        text: SessionState.selected-peer == "" ? "请从左侧选择联系人或发起会话" : "暂无消息，发送第一条 Markdown 消息吧";
-                        color: #6f8398;
-                        font-size: 13px;
+                        text: SessionState.selected-peer == "" ? "请从左侧选择联系人或发起会话" : "暂无消息，发送第一条 Markdown 消息";
+                        color: Theme.ink-3;
+                        font-size: Theme.fs-label;
                         horizontal-alignment: center;
                         wrap: word-wrap;
                     }
@@ -64,40 +59,44 @@ export component ChatPanel inherits Rectangle {
                     for msg in SessionState.messages : Rectangle {
                         preferred-height: message-layout.preferred-height;
                         border-radius: 10px;
-                        border-width: 1px;
-                        border-color: msg.is-local ? #2f5f90 : #2a3a4d;
-                        background: msg.is-local ? #17314d : #16212d;
+                        background: msg.is-local ? Theme.accent-soft : Theme.raised;
 
                         message-layout := VerticalLayout {
-                            padding: 10px;
-                            spacing: 6px;
+                            padding-top: 10px;
+                            padding-bottom: 10px;
+                            padding-left: Theme.s3;
+                            padding-right: Theme.s3;
+                            spacing: Theme.s1;
 
                             HorizontalLayout {
-                                spacing: 8px;
+                                spacing: Theme.s2;
                                 Text {
                                     text: msg.sender;
-                                    color: msg.is-local ? #9ed0ff : #b9c8d7;
-                                    font-size: 12px;
-                                    font-weight: 700;
+                                    color: Theme.ink;
+                                    font-size: Theme.fs-label;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
                                 }
                                 Text {
                                     text: msg.timestamp;
-                                    color: #73879c;
-                                    font-size: 11px;
+                                    color: Theme.ink-3;
+                                    font-size: Theme.fs-meta;
+                                    vertical-alignment: center;
                                 }
+                                Rectangle { horizontal-stretch: 1; }
                             }
 
                             StyledText {
                                 text: msg.body;
                                 selectable: true;
-                                default-color: #e7eef6;
-                                link-color: #6fb9ff;
+                                default-color: Theme.ink;
+                                link-color: Theme.accent;
                             }
 
                             if msg.delivery-error != "" : Text {
                                 text: "投递失败：" + msg.delivery-error;
-                                color: #ff9ca6;
-                                font-size: 12px;
+                                color: Theme.danger-text;
+                                font-size: Theme.fs-meta;
                                 wrap: word-wrap;
                             }
                         }
@@ -106,19 +105,21 @@ export component ChatPanel inherits Rectangle {
             }
         }
 
-        Rectangle {
-            background: #121c27;
-            border-width: 1px;
-            border-color: #223144;
+        Divider {}
 
-            VerticalLayout {
-                padding: 12px;
-                spacing: 8px;
+        Rectangle {
+            vertical-stretch: 0;
+            height: composer-layout.preferred-height;
+            background: Theme.surface;
+
+            composer-layout := VerticalLayout {
+                padding: Theme.s3;
+                spacing: Theme.s2;
 
                 chat-editor := TextEdit {
-                    height: 78px;
+                    height: 72px;
                     text <=> SessionState.chat-input;
-                    placeholder-text: "输入 Markdown 消息，Enter 发送，Shift+Enter 换行";
+                    placeholder-text: "输入消息";
                     wrap: word-wrap;
                     key-pressed(event) => {
                         if event.text == Key.Return && !event.modifiers.shift {
@@ -130,18 +131,19 @@ export component ChatPanel inherits Rectangle {
                 }
 
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: Theme.s2;
                     Text {
-                        text: "支持 **粗体**、*斜体*、`代码`、列表与链接";
-                        color: #6f8398;
-                        font-size: 11px;
+                        text: "Markdown · Enter 发送 · Shift+Enter 换行";
+                        color: Theme.ink-3;
+                        font-size: Theme.fs-meta;
+                        overflow: elide;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
                     SoftButton {
                         text: "发送";
+                        icon: Icons.send-horizontal;
                         primary: true;
-                        min-button-width: 84px;
                         enabled: SessionState.selected-peer != "" && SessionState.chat-input != "";
                         clicked => { SessionState.send-chat(); }
                     }

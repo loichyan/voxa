@@ -1,27 +1,24 @@
 import { LineEdit, ScrollView } from "std-widgets.slint";
+import { Icons } from "icons.slint";
 import { SessionState } from "state.slint";
-import { SoftButton } from "widgets.slint";
+import { Theme } from "theme.slint";
+import { SectionLabel, SoftButton } from "widgets.slint";
 
 export component Sidebar inherits Rectangle {
     callback focus-chat();
 
-    width: 244px;
-    background: #101923;
-    border-width: 1px;
-    border-color: #223144;
+    width: 260px;
+    background: Theme.surface;
 
     VerticalLayout {
-        padding: 16px;
-        spacing: 12px;
+        padding: Theme.s4;
+        spacing: Theme.s3;
 
-        Text {
+        SectionLabel {
             text: "拨号";
-            color: #f0f6fc;
-            font-size: 16px;
-            font-weight: 600;
         }
         LineEdit {
-            height: 36px;
+            height: Theme.control-h;
             text <=> SessionState.dial-target;
             placeholder-text: "分机号或 sip:host:port";
             accepted(text) => { SessionState.dial-audio(); }
@@ -30,18 +27,20 @@ export component Sidebar inherits Rectangle {
             spacing: 6px;
             SoftButton {
                 text: "语音";
-                primary: true;
+                icon: Icons.phone;
                 horizontal-stretch: 1;
                 clicked => { SessionState.dial-audio(); }
             }
             SoftButton {
                 text: "视频";
+                icon: Icons.video;
                 horizontal-stretch: 1;
                 clicked => { SessionState.dial-video(); }
             }
             SoftButton {
                 text: "聊天";
-                horizontal-stretch: 1;
+                icon: Icons.message-square;
+                icon-only: true;
                 clicked => {
                     if SessionState.dial-target != "" {
                         SessionState.select-peer(SessionState.dial-target);
@@ -51,46 +50,56 @@ export component Sidebar inherits Rectangle {
             }
         }
 
-        Rectangle { height: 1px; background: #223144; }
+        Rectangle { height: Theme.s2; }
 
-        Text {
-            text: "联系人 / 会话";
-            color: #f0f6fc;
-            font-size: 15px;
-            font-weight: 600;
+        SectionLabel {
+            text: "联系人";
         }
 
         ScrollView {
             vertical-stretch: 1;
 
             VerticalLayout {
-                spacing: 6px;
+                spacing: 2px;
                 for peer in SessionState.peers : Rectangle {
-                    height: 44px;
-                    border-radius: 8px;
-                    border-width: 1px;
-                    border-color: peer.selected ? #3c8fd4 : #243447;
-                    background: peer.selected ? #1c3b58 : #172331;
+                    height: 36px;
+                    border-radius: Theme.r-sm;
+                    background: peer.selected ? Theme.accent-soft
+                        : peer-touch.has-hover ? Theme.hover
+                        : transparent;
+
+                    animate background {
+                        duration: Theme.m-in;
+                        easing: cubic-bezier(0.4, 0, 0.2, 1);
+                    }
+
+                    accessible-role: list-item;
+                    accessible-label: peer.uri;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: peer.selected;
 
                     Text {
+                        x: Theme.s3;
+                        width: parent.width - Theme.s4 - Theme.s2;
+                        height: 100%;
                         text: peer.uri;
-                        color: peer.selected ? #eaf5ff : #c4d2e0;
-                        font-size: 14px;
+                        color: peer.selected ? Theme.ink : Theme.ink-2;
+                        font-size: Theme.fs-body;
                         font-weight: peer.selected ? 600 : 400;
                         horizontal-alignment: left;
                         vertical-alignment: center;
-                        x: 12px;
-                        width: parent.width - 24px;
+                        overflow: elide;
                     }
 
-                    TouchArea {
+                    peer-touch := TouchArea {
+                        mouse-cursor: pointer;
                         clicked => { SessionState.select-peer(peer.uri); }
                     }
                 }
                 if SessionState.peers.length == 0 : Text {
                     text: "暂无联系人";
-                    color: #718399;
-                    font-size: 13px;
+                    color: Theme.ink-3;
+                    font-size: Theme.fs-label;
                 }
             }
         }
