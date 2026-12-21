@@ -1,0 +1,227 @@
+import { CallState } from "state.slint";
+import { SoftButton } from "widgets.slint";
+
+export component CallStage inherits Rectangle {
+    horizontal-stretch: 1;
+    background: #0b1118;
+    clip: true;
+
+    if CallState.show-incoming : VerticalLayout {
+        width: 100%;
+        height: 100%;
+        alignment: center;
+        padding: 24px;
+
+        Rectangle {
+            width: 440px;
+            preferred-height: incoming-content.preferred-height;
+            background: #172431;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: #33506d;
+
+            incoming-content := VerticalLayout {
+                padding: 28px;
+                spacing: 16px;
+                alignment: center;
+
+                Text {
+                    text: "来电";
+                    color: #7fb8ea;
+                    font-size: 14px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: CallState.peer-uri;
+                    color: #f2f7fc;
+                    font-size: 22px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: CallState.has-video ? "视频来电" : "语音来电";
+                    color: CallState.has-video ? #8fd8ff : #b8c7d7;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: center;
+                    SoftButton {
+                        text: "语音接听";
+                        primary: true;
+                        min-button-width: 112px;
+                        clicked => { CallState.accept-audio(); }
+                    }
+                    SoftButton {
+                        text: "视频接听";
+                        primary: true;
+                        min-button-width: 112px;
+                        clicked => { CallState.accept-video(); }
+                    }
+                    SoftButton {
+                        text: "拒接";
+                        danger: true;
+                        min-button-width: 96px;
+                        clicked => { CallState.hangup-or-reject(); }
+                    }
+                }
+            }
+        }
+    }
+
+    if CallState.show-active-call : VerticalLayout {
+        width: 100%;
+        height: 100%;
+        padding: 18px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: center;
+            Text {
+                text: CallState.peer-uri;
+                color: #f0f6fc;
+                font-size: 18px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                height: 26px;
+                border-radius: 13px;
+                background: #1c2d40;
+                border-width: 1px;
+                border-color: #34506d;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    alignment: center;
+                    Text {
+                        text: CallState.phase-label;
+                        color: #b9d8f4;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: CallState.has-video ? "视频通话" : "语音通话";
+                color: #8d9fb2;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            background: #05080c;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: #243549;
+            clip: true;
+
+            if CallState.has-video && CallState.remote-video-ready : Image {
+                width: 100%;
+                height: 100%;
+                source: CallState.remote-video-image;
+                image-fit: contain;
+            }
+
+            if !CallState.has-video || !CallState.remote-video-ready : VerticalLayout {
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                spacing: 10px;
+                Text {
+                    text: CallState.has-video ? "等待远端视频..." : "语音通话";
+                    color: #9fb3c8;
+                    font-size: 20px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: CallState.peer-uri;
+                    color: #6f859c;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                }
+            }
+
+            if CallState.has-video : Rectangle {
+                x: parent.width - 208px;
+                y: parent.height - 160px;
+                width: 192px;
+                height: 144px;
+                background: #0e1720;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #3b556f;
+                clip: true;
+
+                if CallState.local-video-ready : Image {
+                    width: 100%;
+                    height: 100%;
+                    source: CallState.local-video-image;
+                    image-fit: cover;
+                }
+                if !CallState.local-video-ready : Text {
+                    text: "本地预览";
+                    color: #8398ae;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: center;
+            SoftButton {
+                text: CallState.mic-muted ? "取消静音" : "静音";
+                active: CallState.mic-muted;
+                min-button-width: 112px;
+                clicked => { CallState.toggle-mic(); }
+            }
+            SoftButton {
+                text: CallState.camera-enabled ? "关闭摄像头" : "开启摄像头";
+                active: CallState.camera-enabled;
+                min-button-width: 132px;
+                clicked => { CallState.toggle-camera(); }
+            }
+            SoftButton {
+                text: "挂断";
+                danger: true;
+                min-button-width: 112px;
+                clicked => { CallState.hangup-or-reject(); }
+            }
+        }
+    }
+
+    if CallState.show-idle : VerticalLayout {
+        width: 100%;
+        height: 100%;
+        alignment: center;
+        spacing: 10px;
+        padding: 24px;
+
+        Text {
+            text: "空闲";
+            color: #dce8f4;
+            font-size: 24px;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: "在左侧输入分机号或 SIP 地址发起语音 / 视频呼叫，或选择联系人开始 Markdown 聊天。";
+            color: #7f93a8;
+            font-size: 14px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            width: min(520px, parent.width - 48px);
+        }
+    }
+}

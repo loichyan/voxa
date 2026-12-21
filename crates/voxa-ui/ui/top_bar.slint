@@ -1,0 +1,103 @@
+import { ConfigState, SessionState } from "state.slint";
+import { SoftButton } from "widgets.slint";
+
+export component TopStatusBar inherits Rectangle {
+    height: 56px;
+    background: #121c27;
+    border-width: 1px;
+    border-color: #223144;
+
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 14px;
+        spacing: 12px;
+        alignment: center;
+
+        Text {
+            text: "Voxa";
+            color: #f0f6fc;
+            font-size: 20px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            width: 1px;
+            height: 24px;
+            background: #2a3b4f;
+        }
+        Text {
+            text: "本地 URI";
+            color: #8798aa;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        Text {
+            text: SessionState.local-uri;
+            color: #dce8f4;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Rectangle {
+            height: 30px;
+            border-radius: 15px;
+            border-width: 1px;
+            border-color: SessionState.registration-tone == "ok" ? #2c8c66
+                : SessionState.registration-tone == "error" ? #a34652
+                : SessionState.registration-tone == "info" ? #3a7fb8
+                : #3a4a5d;
+            background: SessionState.registration-tone == "ok" ? #173b2e
+                : SessionState.registration-tone == "error" ? #3b1d23
+                : SessionState.registration-tone == "info" ? #18324a
+                : #1c2836;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                alignment: center;
+                Text {
+                    text: SessionState.registration-label;
+                    color: SessionState.registration-tone == "ok" ? #93e4bd
+                        : SessionState.registration-tone == "error" ? #ffb7bf
+                        : SessionState.registration-tone == "info" ? #b4dcff
+                        : #b6c4d3;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        SoftButton {
+            text: "设置";
+            min-button-width: 72px;
+            clicked => { ConfigState.open-settings(); }
+        }
+    }
+}
+
+export component StatusBanner inherits Rectangle {
+    height: 42px;
+    background: #182c41;
+    border-width: 1px;
+    border-color: #2f5278;
+
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 12px;
+        spacing: 12px;
+        alignment: center;
+        Text {
+            text: SessionState.status-banner;
+            color: #cfe3f8;
+            font-size: 13px;
+            wrap: no-wrap;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        SoftButton {
+            text: "关闭";
+            min-button-width: 64px;
+            clicked => { SessionState.dismiss-banner(); }
+        }
+    }
+}

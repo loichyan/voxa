@@ -1,7 +1,11 @@
+mod runtime;
+mod viewmodel;
+
 use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, Sender};
-use voxa_core::{FrameSlot, UiIntent, UiViewUpdate};
+use voxa_core::contracts::{UiIntent, UiViewUpdate};
+use voxa_core::frame::FrameSlot;
 
 slint::include_modules!();
 
@@ -13,6 +17,5 @@ pub struct UiChannels {
 }
 
 pub fn run_ui(channels: UiChannels) -> Result<(), String> {
-    let _ = (channels, AppWindow::new);
-    todo!("WP-ui: implement Slint UI runtime")
+    runtime::run(channels)
 }

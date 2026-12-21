@@ -1,0 +1,74 @@
+export struct PeerRow {
+    uri: string,
+    selected: bool,
+}
+
+export struct ChatMessageView {
+    sender: string,
+    timestamp: string,
+    body: styled-text,
+    delivery-error: string,
+    is-local: bool,
+}
+
+export global ConfigState {
+    in-out property <bool> show-onboarding: true;
+    in-out property <bool> settings-open: false;
+    in-out property <bool> settings-can-cancel: false;
+
+    in-out property <bool> registrar: false;
+    in-out property <string> display-name;
+    in-out property <string> bind-port: "5060";
+    in-out property <string> domain;
+    in-out property <string> username;
+    in-out property <string> password;
+    in-out property <bool> video-enabled: true;
+    in-out property <bool> colorbar-video: false;
+    in-out property <bool> null-audio: false;
+    in-out property <bool> ice-enabled: false;
+    in-out property <string> stun-server;
+    in-out property <string> error-text;
+
+    callback submit();
+    callback open-settings();
+    callback cancel-settings();
+}
+
+export global SessionState {
+    in-out property <string> local-uri;
+    in-out property <string> registration-label: "直连";
+    in-out property <string> registration-tone: "idle";
+    in-out property <string> status-banner;
+    in-out property <string> dial-target;
+    in-out property <[PeerRow]> peers;
+    in-out property <string> selected-peer;
+    in-out property <[ChatMessageView]> messages;
+    in-out property <string> chat-input;
+
+    callback select-peer(uri: string);
+    callback dial-audio();
+    callback dial-video();
+    callback send-chat();
+    callback dismiss-banner();
+}
+
+export global CallState {
+    in-out property <bool> show-incoming: false;
+    in-out property <bool> show-active-call: false;
+    in-out property <bool> show-idle: true;
+    in-out property <string> peer-uri;
+    in-out property <string> phase-label: "等待拨号或来电";
+    in-out property <bool> has-video: false;
+    in-out property <bool> mic-muted: false;
+    in-out property <bool> camera-enabled: true;
+    in-out property <image> remote-video-image;
+    in-out property <image> local-video-image;
+    in-out property <bool> remote-video-ready: false;
+    in-out property <bool> local-video-ready: false;
+
+    callback accept-audio();
+    callback accept-video();
+    callback hangup-or-reject();
+    callback toggle-mic();
+    callback toggle-camera();
+}

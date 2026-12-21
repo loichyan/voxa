@@ -1,0 +1,79 @@
+import { LineEdit, Switch } from "std-widgets.slint";
+
+export component SoftButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <length> min-button-width: 0px;
+
+    callback clicked();
+
+    min-width: root.min-button-width;
+    min-height: 36px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: !root.enabled ? #2a3442
+        : root.danger ? #c04b56
+        : root.primary || root.active ? #56aef2
+        : #334558;
+    background: !root.enabled ? #1a222d
+        : root.danger ? (touch.pressed ? #8f2d35 : touch.has-hover ? #b43a44 : #a7353f)
+        : root.primary || root.active ? (touch.pressed ? #2f80c0 : touch.has-hover ? #4aa3e8 : #3b93dc)
+        : (touch.pressed ? #243140 : touch.has-hover ? #26384a : #1e2a38);
+
+    Text {
+        text: root.text;
+        font-size: 14px;
+        font-weight: root.primary || root.active ? 600 : 400;
+        color: !root.enabled ? #7f8c9b
+            : root.primary || root.active ? #08131f
+            : #e6eef7;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component LabeledSwitch inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <bool> checked;
+
+    spacing: 8px;
+    Text {
+        text: root.label;
+        color: #d7e3ef;
+        font-size: 14px;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+    Switch {
+        checked <=> root.checked;
+    }
+}
+
+export component FormField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> placeholder;
+    in property <bool> password: false;
+    in-out property <string> value;
+
+    spacing: 6px;
+    Text {
+        text: root.label;
+        color: #9fb0c3;
+        font-size: 13px;
+    }
+    LineEdit {
+        height: 36px;
+        text <=> root.value;
+        placeholder-text: root.placeholder;
+        input-type: root.password ? InputType.password : InputType.text;
+    }
+}

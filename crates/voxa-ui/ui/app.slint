@@ -1,11 +1,81 @@
+import { Palette } from "std-widgets.slint";
+import { CallStage } from "call_stage.slint";
+import { ChatPanel } from "chat_panel.slint";
+import { ConfigForm } from "config_form.slint";
+import { Sidebar } from "sidebar.slint";
+import { CallState, ChatMessageView, ConfigState, PeerRow, SessionState } from "state.slint";
+import { StatusBanner, TopStatusBar } from "top_bar.slint";
+
+export { PeerRow, ChatMessageView, ConfigState, SessionState, CallState }
+
 export component AppWindow inherits Window {
     title: "Voxa";
+    preferred-width: 1180px;
+    preferred-height: 760px;
     min-width: 960px;
     min-height: 640px;
+    background: #0d141d;
+    default-font-size: 14px;
 
-    Text {
-        text: "Voxa UI skeleton";
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    init => {
+        Palette.color-scheme = ColorScheme.dark;
+    }
+
+    if ConfigState.show-onboarding : Rectangle {
+        background: #0d141d;
+
+        VerticalLayout {
+            alignment: center;
+            padding: 24px;
+
+            ConfigForm {
+                width: min(680px, parent.width - 48px);
+                title: "欢迎使用 Voxa";
+                subtitle: "完成首次启动设置，开始局域网直连或 SIP PBX 注册。";
+                save-label: "保存并启动";
+                can-cancel: false;
+            }
+        }
+    }
+
+    if !ConfigState.show-onboarding : Rectangle {
+        background: #0d141d;
+
+        VerticalLayout {
+            spacing: 0px;
+
+            TopStatusBar {}
+
+            if SessionState.status-banner != "" : StatusBanner {}
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 0px;
+
+                Sidebar {
+                    focus-chat => { chat-panel.focus-input(); }
+                }
+
+                CallStage {}
+
+                chat-panel := ChatPanel {}
+            }
+        }
+    }
+
+    if ConfigState.settings-open : Rectangle {
+        background: #000a;
+        VerticalLayout {
+            alignment: center;
+            padding: 24px;
+
+            ConfigForm {
+                width: min(680px, parent.width - 48px);
+                title: "设置";
+                subtitle: "修改账户、媒体或 NAT 配置。保存后应用将重新启动会话。";
+                save-label: "保存并应用";
+                can-cancel: ConfigState.settings-can-cancel;
+            }
+        }
     }
 }

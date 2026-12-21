@@ -1,0 +1,98 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { SessionState } from "state.slint";
+import { SoftButton } from "widgets.slint";
+
+export component Sidebar inherits Rectangle {
+    callback focus-chat();
+
+    width: 244px;
+    background: #101923;
+    border-width: 1px;
+    border-color: #223144;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        Text {
+            text: "拨号";
+            color: #f0f6fc;
+            font-size: 16px;
+            font-weight: 600;
+        }
+        LineEdit {
+            height: 36px;
+            text <=> SessionState.dial-target;
+            placeholder-text: "分机号或 sip:host:port";
+            accepted(text) => { SessionState.dial-audio(); }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            SoftButton {
+                text: "语音";
+                primary: true;
+                horizontal-stretch: 1;
+                clicked => { SessionState.dial-audio(); }
+            }
+            SoftButton {
+                text: "视频";
+                horizontal-stretch: 1;
+                clicked => { SessionState.dial-video(); }
+            }
+            SoftButton {
+                text: "聊天";
+                horizontal-stretch: 1;
+                clicked => {
+                    if SessionState.dial-target != "" {
+                        SessionState.select-peer(SessionState.dial-target);
+                    }
+                    root.focus-chat();
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: #223144; }
+
+        Text {
+            text: "联系人 / 会话";
+            color: #f0f6fc;
+            font-size: 15px;
+            font-weight: 600;
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                spacing: 6px;
+                for peer in SessionState.peers : Rectangle {
+                    height: 44px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: peer.selected ? #3c8fd4 : #243447;
+                    background: peer.selected ? #1c3b58 : #172331;
+
+                    Text {
+                        text: peer.uri;
+                        color: peer.selected ? #eaf5ff : #c4d2e0;
+                        font-size: 14px;
+                        font-weight: peer.selected ? 600 : 400;
+                        horizontal-alignment: left;
+                        vertical-alignment: center;
+                        x: 12px;
+                        width: parent.width - 24px;
+                    }
+
+                    TouchArea {
+                        clicked => { SessionState.select-peer(peer.uri); }
+                    }
+                }
+                if SessionState.peers.length == 0 : Text {
+                    text: "暂无联系人";
+                    color: #718399;
+                    font-size: 13px;
+                }
+            }
+        }
+    }
+}
