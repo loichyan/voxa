@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/voxa-core",
+    "crates/voxa-sip",
+    "crates/voxa-ui",
+    "crates/voxa-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+voxa-core = { path = "crates/voxa-core" }
+voxa-sip = { path = "crates/voxa-sip" }
+voxa-ui = { path = "crates/voxa-ui" }
+
+cc = "1"
+clap = { version = "4", features = ["derive"] }
+crossbeam-channel = "0.5"
+libc = "0.2"
+pkg-config = "0.3"
+serde = { version = "1", features = ["derive"] }
+slint = "1.19.1"
+slint-build = "1.19.1"
+tempfile = "3"
+thiserror = "2"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+yuv = "0.8"

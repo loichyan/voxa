@@ -1,0 +1,18 @@
+[package]
+name = "voxa-sip"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+crossbeam-channel.workspace = true
+libc.workspace = true
+tracing.workspace = true
+voxa-core.workspace = true
+
+[build-dependencies]
+cc.workspace = true
+pkg-config.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

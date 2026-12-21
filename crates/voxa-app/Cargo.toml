@@ -1,0 +1,18 @@
+[package]
+name = "voxa-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "voxa"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+crossbeam-channel.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+voxa-core.workspace = true
+voxa-sip.workspace = true
+voxa-ui.workspace = true
