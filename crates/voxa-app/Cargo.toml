@@ -8,6 +8,9 @@ license.workspace = true
 name = "voxa"
 path = "src/main.rs"
 
+[features]
+mcp = ["voxa-ui/mcp"]
+
 [dependencies]
 clap.workspace = true
 crossbeam-channel.workspace = true

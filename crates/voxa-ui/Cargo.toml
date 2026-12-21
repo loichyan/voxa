@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+mcp = ["slint/mcp"]
+
 [dependencies]
 crossbeam-channel.workspace = true
 slint.workspace = true

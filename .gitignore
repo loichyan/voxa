@@ -2,3 +2,4 @@
 /result
 .direnv/
 Voxa_Discussion.md
+__pycache__/
