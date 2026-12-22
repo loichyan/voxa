@@ -9,7 +9,7 @@ voxa-core  (contracts, FrameSlot, config, URI normalization, SessionStore)
          └── voxa-app  (CLI, coordinator loop, engine lifecycle, deploy/, README)
 ```
 
-- `voxa-core::contracts` and `voxa-core::frame` are frozen boundaries so `core`, `sip`, `ui`, and `app` compile and develop independently.
+- `voxa-core::contracts` and `voxa-core::frame` define the shared boundaries that decouple `voxa-sip`, `voxa-ui`, and `voxa-app`.
 - `voxa-ui` depends only on `contracts` and `frame` (`UiChannels`), never on `voxa-sip` or C libraries.
 - `voxa-app` owns the shared `Arc<FrameSlot>` pair (`local_video`, `remote_video`) so video buffers survive `PjsipEngine` reconfigurations.
 
