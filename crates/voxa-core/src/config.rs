@@ -1,14 +1,57 @@
 use std::env;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::contracts::{AccountConfig, Config, ConfigError, ConfigLoadOutcome};
 
-static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "windows")]
+pub fn default_config_path() -> Result<PathBuf, ConfigError> {
+    if let Some(appdata) = env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+        let base = PathBuf::from(appdata);
+        if base.is_absolute() {
+            return Ok(base.join("voxa").join("config.toml"));
+        }
+    }
 
+    if let Some(profile) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(profile)
+            .join(".config")
+            .join("voxa")
+            .join("config.toml"));
+    }
+
+    Err(ConfigError::Validation(
+        "cannot determine config path: neither APPDATA nor USERPROFILE is set".to_string(),
+    ))
+}
+
+#[cfg(target_os = "macos")]
+pub fn default_config_path() -> Result<PathBuf, ConfigError> {
+    if let Some(xdg) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        let base = PathBuf::from(xdg);
+        if base.is_absolute() {
+            return Ok(base.join("voxa").join("config.toml"));
+        }
+    }
+
+    if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("voxa")
+            .join("config.toml"));
+    }
+
+    Err(ConfigError::Validation(
+        "cannot determine config path: neither absolute XDG_CONFIG_HOME nor HOME is set"
+            .to_string(),
+    ))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn default_config_path() -> Result<PathBuf, ConfigError> {
     if let Some(xdg) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         let base = PathBuf::from(xdg);
@@ -134,59 +177,44 @@ pub fn save_config_atomic(path: &Path, cfg: &Config) -> Result<(), ConfigError> 
         source,
     })?;
 
-    let (temp_path, mut file) = create_temp_file(parent).map_err(|source| ConfigError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".voxa-config.")
+        .suffix(".tmp")
+        .tempfile_in(parent)
+        .map_err(|source| ConfigError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
 
     let write_result = (|| -> io::Result<()> {
-        file.write_all(serialized.as_bytes())?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        let mode = file.metadata()?.permissions().mode() & 0o777;
-        if mode != 0o600 {
-            return Err(io::Error::other(format!(
-                "temporary config permissions are {mode:o}, expected 600"
-            )));
+        temp.write_all(serialized.as_bytes())?;
+        #[cfg(unix)]
+        {
+            let file = temp.as_file();
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            let mode = file.metadata()?.permissions().mode() & 0o777;
+            if mode != 0o600 {
+                return Err(io::Error::other(format!(
+                    "temporary config permissions are {mode:o}, expected 600"
+                )));
+            }
         }
-        file.sync_all()
+        temp.as_file().sync_all()
     })();
-    drop(file);
 
     if let Err(source) = write_result {
-        let _ = fs::remove_file(&temp_path);
         return Err(ConfigError::Io {
             path: path.to_path_buf(),
             source,
         });
     }
 
-    if let Err(source) = fs::rename(&temp_path, path) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(ConfigError::Io {
-            path: path.to_path_buf(),
-            source,
-        });
-    }
+    temp.persist(path).map_err(|err| ConfigError::Io {
+        path: path.to_path_buf(),
+        source: err.error,
+    })?;
 
     Ok(())
-}
-
-fn create_temp_file(parent: &Path) -> io::Result<(PathBuf, fs::File)> {
-    let pid = std::process::id();
-    loop {
-        let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp_path = parent.join(format!(".voxa-config.{pid}.{sequence}.tmp"));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp_path)
-        {
-            Ok(file) => return Ok((temp_path, file)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
 }
 
 fn validate_stun_server(stun_server: &str) -> Result<(), ConfigError> {

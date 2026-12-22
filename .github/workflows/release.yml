@@ -1,0 +1,392 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PJPROJECT_TAG: "2.18"
+  CMAKE_VERSION: "3.31.6"
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read Rust toolchain version
+        id: rust-toolchain
+        run: |
+          channel="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain.toml | head -n1)"
+          test -n "$channel"
+          echo "channel=${channel}" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils \
+            build-essential \
+            ca-certificates \
+            cmake \
+            curl \
+            file \
+            git \
+            patchelf \
+            pkg-config \
+            python3-minimal \
+            libasound2-dev \
+            libegl-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libgl-dev \
+            libopenh264-dev \
+            libopus-dev \
+            libsamplerate0-dev \
+            libv4l-dev \
+            libvpx-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxkbcommon-dev \
+            libxrandr-dev \
+            uuid-dev \
+            zlib1g-dev
+          curl -fsSL "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" \
+            | sudo tar -xz -C /usr/local --strip-components=1
+
+      - name: Restore PJSIP 2.18 cache
+        id: cache-pjsip
+        uses: actions/cache/restore@v6
+        with:
+          path: /opt/pjproject-2.18
+          key: linux-x86_64-pjproject-${{ env.PJPROJECT_TAG }}-v1
+
+      - name: Build PJSIP 2.18
+        if: steps.cache-pjsip.outputs.cache-hit != 'true'
+        run: |
+          sudo mkdir -p /opt/pjproject-2.18
+          sudo chown "$USER:$USER" /opt/pjproject-2.18
+          git clone --depth 1 --branch "${PJPROJECT_TAG}" https://github.com/pjsip/pjproject.git /tmp/pjproject
+          cmake -S /tmp/pjproject -B /tmp/pjproject-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/opt/pjproject-2.18 \
+            -DBUILD_SHARED_LIBS=ON \
+            -DBUILD_TESTING=OFF \
+            -DPJ_WITH_CXX=ON \
+            -DPJ_BUILD_PJSUA2=OFF \
+            -DPJLIB_WITH_SSL=none \
+            -DPJMEDIA_WITH_VIDEO=ON \
+            -DPJMEDIA_WITH_LIBYUV=ON \
+            -DPJMEDIA_WITH_OPEN_H264_CODEC=ON \
+            -DPJMEDIA_WITH_VPX_CODEC=ON \
+            -DPJMEDIA_WITH_OPUS_CODEC=ON \
+            -DPJMEDIA_WITH_VIDEODEV_V4L2=ON \
+            -DPJMEDIA_WITH_VIDEODEV_SDL=OFF \
+            -DPJMEDIA_WITH_FFMPEG=OFF \
+            -DPJMEDIA_WITH_SRTP=OFF \
+            -DPJMEDIA_WITH_AUDIODEV_ALSA=ON
+          cmake --build /tmp/pjproject-build -j"$(nproc)"
+          cmake --install /tmp/pjproject-build
+          rm -rf /tmp/pjproject /tmp/pjproject-build
+
+      - name: Save PJSIP 2.18 cache
+        if: steps.cache-pjsip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: /opt/pjproject-2.18
+          key: ${{ steps.cache-pjsip.outputs.cache-primary-key }}
+
+      - name: Configure dynamic linker
+        run: |
+          printf '/opt/pjproject-2.18/lib\n/opt/pjproject-2.18/lib/pjproject/third_party\n' \
+            | sudo tee /etc/ld.so.conf.d/voxa-local.conf >/dev/null
+          sudo ldconfig
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test workspace
+        env:
+          PKG_CONFIG_PATH: /opt/pjproject-2.18/lib/pkgconfig
+        run: cargo test --workspace --locked -- --test-threads=1
+
+      - name: Build release binary
+        env:
+          PKG_CONFIG_PATH: /opt/pjproject-2.18/lib/pkgconfig
+        run: cargo build --release --locked -p voxa-app --bin voxa
+
+      - name: Package portable bundle
+        run: |
+          python3 scripts/package-linux.py \
+            --binary target/release/voxa \
+            --out-dir dist \
+            --work-dir /tmp/voxa-dist
+          tmp="$(mktemp -d)"
+          tar -xzf dist/voxa-linux-x86_64.tar.gz -C "$tmp"
+          env -i HOME="$HOME" PATH=/usr/bin:/bin "$tmp/voxa/voxa" --help >/dev/null
+          printf 'not = [valid toml\n' >"$tmp/bad.toml"
+          set +e
+          env -i HOME="$HOME" PATH=/usr/bin:/bin "$tmp/voxa/voxa" --config "$tmp/bad.toml" >/dev/null 2>&1
+          rc=$?
+          set -e
+          rm -rf "$tmp"
+          test "$rc" -eq 2
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: voxa-linux-x86_64
+          path: dist/voxa-linux-x86_64.tar.gz*
+
+  macos-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read Rust toolchain version
+        id: rust-toolchain
+        run: |
+          channel="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain.toml | head -n1)"
+          test -n "$channel"
+          echo "channel=${channel}" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+
+      - name: Install Homebrew dependencies
+        run: brew install pkg-config cmake opus libvpx openh264
+
+      - name: Restore PJSIP 2.18 cache
+        id: cache-pjsip
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/pjproject-2.18
+          key: macos-arm64-pjproject-${{ env.PJPROJECT_TAG }}-v1
+
+      - name: Build PJSIP 2.18
+        if: steps.cache-pjsip.outputs.cache-hit != 'true'
+        run: |
+          prefix="${{ runner.temp }}/pjproject-2.18"
+          git clone --depth 1 --branch "${PJPROJECT_TAG}" https://github.com/pjsip/pjproject.git "${RUNNER_TEMP}/pjproject"
+          cmake -S "${RUNNER_TEMP}/pjproject" -B "${RUNNER_TEMP}/pjproject-build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$prefix" \
+            -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON \
+            -DBUILD_SHARED_LIBS=ON \
+            -DBUILD_TESTING=OFF \
+            -DPJ_WITH_CXX=ON \
+            -DPJ_BUILD_PJSUA2=OFF \
+            -DPJLIB_WITH_SSL=none \
+            -DPJMEDIA_WITH_VIDEO=ON \
+            -DPJMEDIA_WITH_LIBYUV=ON \
+            -DPJMEDIA_WITH_OPEN_H264_CODEC=ON \
+            -DPJMEDIA_WITH_VPX_CODEC=ON \
+            -DPJMEDIA_WITH_OPUS_CODEC=ON \
+            -DPJMEDIA_WITH_VID_TOOLBOX_CODEC=OFF \
+            -DPJMEDIA_WITH_AUDIODEV_COREAUDIO=ON \
+            -DPJMEDIA_WITH_VIDEODEV_DARWIN=ON \
+            -DPJMEDIA_WITH_VIDEODEV_METAL=OFF \
+            -DPJMEDIA_WITH_VIDEODEV_SDL=OFF \
+            -DPJMEDIA_WITH_FFMPEG=OFF \
+            -DPJMEDIA_WITH_SRTP=OFF
+          cmake --build "${RUNNER_TEMP}/pjproject-build" -j"$(sysctl -n hw.ncpu)"
+          cmake --install "${RUNNER_TEMP}/pjproject-build"
+          rm -rf "${RUNNER_TEMP}/pjproject" "${RUNNER_TEMP}/pjproject-build"
+
+      - name: Save PJSIP 2.18 cache
+        if: steps.cache-pjsip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/pjproject-2.18
+          key: ${{ steps.cache-pjsip.outputs.cache-primary-key }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test workspace
+        env:
+          PKG_CONFIG_PATH: ${{ runner.temp }}/pjproject-2.18/lib/pkgconfig
+        run: |
+          export DYLD_LIBRARY_PATH="${RUNNER_TEMP}/pjproject-2.18/lib:${RUNNER_TEMP}/pjproject-2.18/lib/pjproject/third_party"
+          cargo test --workspace --locked -- --test-threads=1
+
+      - name: Build release binary
+        env:
+          PKG_CONFIG_PATH: ${{ runner.temp }}/pjproject-2.18/lib/pkgconfig
+        run: cargo build --release --locked -p voxa-app --bin voxa
+
+      - name: Package Voxa.app
+        env:
+          VOXA_PJSIP_DIR: ${{ runner.temp }}/pjproject-2.18
+        run: ./scripts/package-macos.sh target/release/voxa dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: voxa-macos-arm64
+          path: dist/voxa-macos-arm64.zip*
+
+  windows-x86_64:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Exclude build directories from Windows Defender
+        run: |
+          foreach ($p in @(
+            "C:\voxa-deps",
+            $env:GITHUB_WORKSPACE,
+            $env:RUNNER_TEMP,
+            "$env:USERPROFILE\.cargo",
+            "$env:USERPROFILE\.rustup"
+          )) {
+            if ($p) {
+              Add-MpPreference -ExclusionPath $p -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Read Rust toolchain version
+        id: rust-toolchain
+        run: |
+          $line = Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $line) { throw "failed to parse channel from rust-toolchain.toml" }
+          $channel = $line.Matches[0].Groups[1].Value
+          "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+
+      - name: Restore vcpkg and PJSIP 2.18 cache
+        id: cache-pjsip
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            C:/voxa-deps/vcpkg_installed
+            C:/voxa-deps/pjproject-2.18
+          key: windows-x86_64-pjsip-${{ env.PJPROJECT_TAG }}-${{ hashFiles('deploy/vcpkg.json') }}-v1
+
+      - name: Install codecs via vcpkg and build PJSIP 2.18
+        if: steps.cache-pjsip.outputs.cache-hit != 'true'
+        run: |
+          New-Item -ItemType Directory -Force -Path "C:/voxa-deps" | Out-Null
+          $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT "vcpkg.exe"
+          & $vcpkg install --triplet x64-windows --x-manifest-root=deploy --x-install-root="C:/voxa-deps/vcpkg_installed"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $src = Join-Path $env:RUNNER_TEMP "pjproject"
+          $bld = Join-Path $env:RUNNER_TEMP "pjproject-build"
+          git clone --depth 1 --branch "$env:PJPROJECT_TAG" https://github.com/pjsip/pjproject.git $src
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          cmake -S $src -B $bld -A x64 `
+            -DCMAKE_INSTALL_PREFIX="C:/voxa-deps/pjproject-2.18" `
+            -DCMAKE_PREFIX_PATH="C:/voxa-deps/vcpkg_installed/x64-windows" `
+            -DBUILD_SHARED_LIBS=OFF `
+            -DBUILD_TESTING=OFF `
+            -DPJ_WITH_CXX=ON `
+            -DPJ_BUILD_PJSUA2=OFF `
+            -DPJLIB_WITH_SSL=none `
+            -DPJMEDIA_WITH_VIDEO=ON `
+            -DPJMEDIA_WITH_LIBYUV=ON `
+            -DPJMEDIA_WITH_OPEN_H264_CODEC=ON `
+            -DPJMEDIA_WITH_VPX_CODEC=ON `
+            -DPJMEDIA_WITH_OPUS_CODEC=ON `
+            -DPJMEDIA_WITH_AUDIODEV_WMME=ON `
+            -DPJMEDIA_WITH_AUDIODEV_WASAPI=ON `
+            -DPJMEDIA_WITH_VIDEODEV_DSHOW=ON `
+            -DPJMEDIA_WITH_VIDEODEV_SDL=OFF `
+            -DPJMEDIA_WITH_FFMPEG=OFF `
+            -DPJMEDIA_WITH_SRTP=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          cmake --build $bld --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          cmake --install $bld --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Remove-Item -LiteralPath $src, $bld -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Save vcpkg and PJSIP 2.18 cache
+        if: steps.cache-pjsip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            C:/voxa-deps/vcpkg_installed
+            C:/voxa-deps/pjproject-2.18
+          key: ${{ steps.cache-pjsip.outputs.cache-primary-key }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test workspace
+        env:
+          VOXA_PJSIP_DIR: C:/voxa-deps/pjproject-2.18
+        run: |
+          $env:PATH = "C:\voxa-deps\vcpkg_installed\x64-windows\bin;$env:PATH"
+          cargo test --workspace --locked -- --test-threads=1
+
+      - name: Build release binary
+        env:
+          VOXA_PJSIP_DIR: C:/voxa-deps/pjproject-2.18
+        run: |
+          $env:PATH = "C:\voxa-deps\vcpkg_installed\x64-windows\bin;$env:PATH"
+          cargo build --release --locked -p voxa-app --bin voxa
+
+      - name: Package Windows bundle
+        run: |
+          .\scripts\package-windows.ps1 `
+            -BinPath target\release\voxa.exe `
+            -VcpkgBinDir C:\voxa-deps\vcpkg_installed\x64-windows\bin `
+            -DistDir dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: voxa-windows-x86_64
+          path: dist/voxa-windows-x86_64.zip*
+
+  release:
+    needs: [linux-x86_64, macos-arm64, windows-x86_64]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify checksums and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd release-assets
+          cat *.sha256 | sort -k2 > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber \
+              voxa-linux-x86_64.tar.gz \
+              voxa-macos-arm64.zip \
+              voxa-windows-x86_64.zip \
+              SHA256SUMS.txt
+          else
+            gh release create "$TAG" --generate-notes \
+              voxa-linux-x86_64.tar.gz \
+              voxa-macos-arm64.zip \
+              voxa-windows-x86_64.zip \
+              SHA256SUMS.txt
+          fi

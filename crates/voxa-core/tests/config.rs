@@ -1,4 +1,5 @@
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -54,17 +55,24 @@ fn save_and_load_roundtrip_sets_private_permissions() {
     let cfg = registrar_config();
 
     save_config_atomic(&path, &cfg).unwrap();
-    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    #[cfg(unix)]
+    {
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
     assert_eq!(
         load_config(&path).unwrap(),
         ConfigLoadOutcome::Loaded(cfg.clone())
     );
 
+    #[cfg(unix)]
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     save_config_atomic(&path, &cfg).unwrap();
-    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    #[cfg(unix)]
+    {
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
 
     let entries: Vec<_> = fs::read_dir(path.parent().unwrap())
         .unwrap()

@@ -1,6 +1,6 @@
 # Voxa Agent Instructions
 
-Voxa is a Linux-first 1v1 SIP audio/video and Markdown IM desktop softphone (`Slint 1.19.1` + Rust + `PJSIP 2.18`, `GPL-3.0-or-later`).
+Voxa is a 1v1 SIP audio/video and Markdown IM desktop softphone (`Slint 1.19.1` + Rust + `PJSIP 2.18`, `GPL-3.0-or-later`).
 
 ## Build & Test Commands
 

@@ -128,12 +128,13 @@ impl Drop for Peer {
 }
 
 fn headless_peer_path() -> PathBuf {
+    let bin_name = format!("headless_peer{}", std::env::consts::EXE_SUFFIX);
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(deps_dir) = exe.parent()
         && let Some(profile_dir) = deps_dir.parent()
     {
-        candidates.push(profile_dir.join("examples").join("headless_peer"));
+        candidates.push(profile_dir.join("examples").join(&bin_name));
     }
     candidates.push(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -142,7 +143,7 @@ fn headless_peer_path() -> PathBuf {
             .join("target")
             .join("debug")
             .join("examples")
-            .join("headless_peer"),
+            .join(&bin_name),
     );
     candidates
         .into_iter()
