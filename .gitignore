@@ -1,5 +1,4 @@
 /target
 /result
-.direnv/
-Voxa_Discussion.md
-__pycache__/
+/dist
+__pycache__

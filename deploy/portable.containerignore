@@ -1,0 +1,8 @@
+.git/
+target/
+dist/
+result/
+.direnv/
+__pycache__/
+*.pyc
+Voxa_Discussion.md
