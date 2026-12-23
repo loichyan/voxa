@@ -1,12 +1,19 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use slint::StyledText;
 use voxa_core::contracts::{
     ActiveCall, CallDirection, CallPhase, ChatMessage, ChatSender, RegistrationState,
     SessionSnapshot,
 };
+use voxa_core::uri::{format_peer_address, peer_uri_user};
 
 use crate::{ChatMessageView, PeerRow};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PeerLabel {
+    pub title: String,
+    pub subtitle: String,
+}
 
 pub(crate) const INVALID_PORT_MESSAGE: &str = "绑定端口必须是 1-65535 的整数";
 
@@ -28,9 +35,45 @@ pub(crate) struct CallDisplay {
     pub state: CallViewState,
     pub phase_label: String,
     pub peer_uri: String,
+    pub peer_title: String,
+    pub peer_subtitle: String,
     pub has_video: bool,
     pub mic_muted: bool,
     pub camera_enabled: bool,
+}
+
+pub(crate) fn peer_label(peer_uri: &str, peer_names: &BTreeMap<String, String>) -> PeerLabel {
+    let address = format_peer_address(peer_uri);
+    if let Some(name) = peer_names
+        .get(peer_uri)
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+    {
+        return PeerLabel {
+            title: name.to_string(),
+            subtitle: if name == address {
+                String::new()
+            } else {
+                address
+            },
+        };
+    }
+
+    if let Some(user) = peer_uri_user(peer_uri) {
+        return PeerLabel {
+            title: user.to_string(),
+            subtitle: if user == address {
+                String::new()
+            } else {
+                address
+            },
+        };
+    }
+
+    PeerLabel {
+        title: address,
+        subtitle: String::new(),
+    }
 }
 
 pub(crate) fn parse_port(input: &str) -> Result<u16, String> {
@@ -76,12 +119,17 @@ pub(crate) fn registration_display(state: &RegistrationState) -> RegistrationDis
     }
 }
 
-pub(crate) fn call_display(call: Option<&ActiveCall>) -> CallDisplay {
+pub(crate) fn call_display(
+    call: Option<&ActiveCall>,
+    peer_names: &BTreeMap<String, String>,
+) -> CallDisplay {
     let Some(call) = call else {
         return CallDisplay {
             state: CallViewState::Idle,
             phase_label: "等待拨号或来电".to_string(),
             peer_uri: String::new(),
+            peer_title: String::new(),
+            peer_subtitle: String::new(),
             has_video: false,
             mic_muted: false,
             camera_enabled: false,
@@ -102,10 +150,13 @@ pub(crate) fn call_display(call: Option<&ActiveCall>) -> CallDisplay {
         (_, CallPhase::Confirmed) => "通话中",
     };
 
+    let label = peer_label(&call.peer_uri, peer_names);
     CallDisplay {
         state,
         phase_label: phase_label.to_string(),
         peer_uri: call.peer_uri.clone(),
+        peer_title: label.title,
+        peer_subtitle: label.subtitle,
         has_video: call.has_video,
         mic_muted: call.mic_muted,
         camera_enabled: call.camera_enabled,
@@ -118,9 +169,14 @@ pub(crate) fn peer_rows(snapshot: &SessionSnapshot) -> Vec<PeerRow> {
         .peers
         .iter()
         .filter(|uri| seen.insert((*uri).clone()))
-        .map(|uri| PeerRow {
-            uri: uri.clone().into(),
-            selected: snapshot.selected_peer.as_deref() == Some(uri.as_str()),
+        .map(|uri| {
+            let label = peer_label(uri, &snapshot.peer_names);
+            PeerRow {
+                uri: uri.clone().into(),
+                title: label.title.into(),
+                subtitle: label.subtitle.into(),
+                selected: snapshot.selected_peer.as_deref() == Some(uri.as_str()),
+            }
         })
         .collect()
 }
@@ -213,6 +269,7 @@ mod tests {
             active_call: None,
             selected_peer: Some("1001".to_string()),
             peers: vec!["1001".to_string(), "1002".to_string()],
+            peer_names: BTreeMap::new(),
             conversations,
             status_banner: None,
         }
@@ -262,14 +319,44 @@ mod tests {
     }
 
     #[test]
-    fn peer_rows_highlight_selected_peer() {
-        let snapshot = snapshot_with_messages();
+    fn peer_rows_highlight_selected_peer_and_format_labels() {
+        let mut snapshot = snapshot_with_messages();
+        snapshot.peers = vec![
+            "sip:172.30.0.233:5060".to_string(),
+            "sip:172.30.0.234:5062".to_string(),
+            "sip:172.30.0.235:5060".to_string(),
+            "sip:1001@pbx:5060".to_string(),
+        ];
+        snapshot
+            .peer_names
+            .insert("sip:172.30.0.233:5060".to_string(), "Bob".to_string());
+        snapshot
+            .peer_names
+            .insert("sip:172.30.0.234:5062".to_string(), "Carol".to_string());
+        snapshot.selected_peer = Some("sip:172.30.0.233:5060".to_string());
+
         let rows = peer_rows(&snapshot);
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].uri, "1001");
+        assert_eq!(rows.len(), 4);
+
+        assert_eq!(rows[0].uri, "sip:172.30.0.233:5060");
+        assert_eq!(rows[0].title, "Bob");
+        assert_eq!(rows[0].subtitle, "172.30.0.233");
         assert!(rows[0].selected);
-        assert_eq!(rows[1].uri, "1002");
+
+        assert_eq!(rows[1].uri, "sip:172.30.0.234:5062");
+        assert_eq!(rows[1].title, "Carol");
+        assert_eq!(rows[1].subtitle, "172.30.0.234:5062");
         assert!(!rows[1].selected);
+
+        assert_eq!(rows[2].uri, "sip:172.30.0.235:5060");
+        assert_eq!(rows[2].title, "172.30.0.235");
+        assert_eq!(rows[2].subtitle, "");
+        assert!(!rows[2].selected);
+
+        assert_eq!(rows[3].uri, "sip:1001@pbx:5060");
+        assert_eq!(rows[3].title, "1001");
+        assert_eq!(rows[3].subtitle, "1001@pbx");
+        assert!(!rows[3].selected);
     }
 
     #[test]
@@ -322,7 +409,10 @@ mod tests {
 
     #[test]
     fn active_call_maps_to_stage_state_and_phase_text() {
-        let idle = call_display(None);
+        let mut peer_names = BTreeMap::new();
+        peer_names.insert("sip:bob@host:5060".to_string(), "Bob".to_string());
+
+        let idle = call_display(None, &peer_names);
         assert_eq!(idle.state, CallViewState::Idle);
         assert_eq!(idle.phase_label, "等待拨号或来电");
 
@@ -360,17 +450,19 @@ mod tests {
         ];
         for (direction, phase, expected_state, expected_label) in cases {
             let call = ActiveCall {
-                peer_uri: "sip:bob@host".to_string(),
+                peer_uri: "sip:bob@host:5060".to_string(),
                 direction,
                 phase,
                 has_video: true,
                 mic_muted: true,
                 camera_enabled: false,
             };
-            let display = call_display(Some(&call));
+            let display = call_display(Some(&call), &peer_names);
             assert_eq!(display.state, expected_state);
             assert_eq!(display.phase_label, expected_label);
-            assert_eq!(display.peer_uri, "sip:bob@host");
+            assert_eq!(display.peer_uri, "sip:bob@host:5060");
+            assert_eq!(display.peer_title, "Bob");
+            assert_eq!(display.peer_subtitle, "bob@host");
             assert!(display.has_video);
             assert!(display.mic_muted);
             assert!(!display.camera_enabled);

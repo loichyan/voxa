@@ -22,13 +22,31 @@ export component ChatPanel inherits Rectangle {
                 padding-left: Theme.s4;
                 padding-right: Theme.s4;
                 spacing: Theme.s2;
-                Text {
-                    text: SessionState.selected-peer == "" ? "聊天" : SessionState.selected-peer;
-                    color: SessionState.selected-peer == "" ? Theme.ink-3 : Theme.ink;
+                if SessionState.selected-peer == "" : Text {
+                    text: "聊天";
+                    color: Theme.ink-3;
                     font-size: Theme.fs-title;
                     font-weight: 600;
                     overflow: elide;
                     vertical-alignment: center;
+                }
+                if SessionState.selected-peer != "" : VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 1px;
+                    Text {
+                        text: SessionState.selected-peer-title;
+                        color: Theme.ink;
+                        font-size: Theme.fs-title;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    if SessionState.selected-peer-subtitle != "" : Text {
+                        text: SessionState.selected-peer-subtitle;
+                        color: Theme.ink-3;
+                        font-size: Theme.fs-meta;
+                        overflow: elide;
+                    }
                 }
             }
         }

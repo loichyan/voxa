@@ -36,10 +36,17 @@ export component CallStage inherits Rectangle {
                         horizontal-alignment: center;
                     }
                     Text {
-                        text: CallState.peer-uri;
+                        text: CallState.peer-title;
                         color: Theme.ink;
                         font-size: Theme.fs-display;
                         font-weight: 600;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if CallState.peer-subtitle != "" : Text {
+                        text: CallState.peer-subtitle;
+                        color: Theme.ink-2;
+                        font-size: Theme.fs-label;
                         horizontal-alignment: center;
                         wrap: word-wrap;
                     }
@@ -80,10 +87,17 @@ export component CallStage inherits Rectangle {
         HorizontalLayout {
             spacing: Theme.s2;
             Text {
-                text: CallState.peer-uri;
+                text: CallState.peer-title;
                 color: Theme.ink;
                 font-size: Theme.fs-title;
                 font-weight: 600;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            if CallState.peer-subtitle != "" : Text {
+                text: CallState.peer-subtitle;
+                color: Theme.ink-3;
+                font-size: Theme.fs-label;
                 overflow: elide;
                 vertical-alignment: center;
             }
@@ -128,7 +142,7 @@ export component CallStage inherits Rectangle {
                     horizontal-alignment: center;
                 }
                 Text {
-                    text: CallState.peer-uri;
+                    text: CallState.peer-subtitle != "" ? CallState.peer-title + " · " + CallState.peer-subtitle : CallState.peer-title;
                     color: CallState.has-video ? Theme.video-ink-2 : Theme.ink-2;
                     font-size: Theme.fs-body;
                     horizontal-alignment: center;
@@ -194,10 +208,17 @@ export component CallStage inherits Rectangle {
         padding: Theme.s5;
 
         Text {
-            text: SessionState.selected-peer;
+            text: SessionState.selected-peer-title;
             color: Theme.ink;
             font-size: Theme.fs-display;
             font-weight: 600;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        if SessionState.selected-peer-subtitle != "" : Text {
+            text: SessionState.selected-peer-subtitle;
+            color: Theme.ink-2;
+            font-size: Theme.fs-body;
             horizontal-alignment: center;
             overflow: elide;
         }

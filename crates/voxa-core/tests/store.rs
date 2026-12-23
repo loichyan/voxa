@@ -71,12 +71,19 @@ fn incoming_call_flow_controls_media_and_rejects_when_idle() {
         10,
     );
     let snapshot = store.snapshot();
-    assert_eq!(snapshot.peers, vec!["sip:Alice@pbx"]);
-    assert_eq!(snapshot.selected_peer.as_deref(), Some("sip:Alice@pbx"));
+    assert_eq!(snapshot.peers, vec!["sip:Alice@pbx:5060"]);
+    assert_eq!(
+        snapshot.selected_peer.as_deref(),
+        Some("sip:Alice@pbx:5060")
+    );
+    assert_eq!(
+        snapshot.peer_names.get("sip:Alice@pbx:5060").map(String::as_str),
+        Some("Alice")
+    );
     let call = snapshot
         .active_call
         .expect("incoming call should be active");
-    assert_eq!(call.peer_uri, "sip:Alice@pbx");
+    assert_eq!(call.peer_uri, "sip:Alice@pbx:5060");
     assert_eq!(call.direction, CallDirection::Incoming);
     assert_eq!(call.phase, CallPhase::Ringing);
     assert!(call.has_video);
@@ -146,7 +153,7 @@ fn outgoing_dial_normalizes_target_and_blocks_second_call() {
     assert_eq!(
         commands,
         vec![SipCommand::Dial {
-            target_uri: "sip:Alice@pbx:5060".to_string(),
+            target_uri: "sip:Alice@pbx".to_string(),
             with_video: true,
         }]
     );
@@ -210,7 +217,7 @@ fn busy_rejection_preserves_active_call() {
     );
     let snapshot = store.snapshot();
     assert_eq!(snapshot.active_call, Some(before));
-    assert!(!snapshot.peers.contains(&"sip:Bob@pbx".to_string()));
+    assert!(!snapshot.peers.contains(&"sip:Bob@pbx:5060".to_string()));
     let banner = snapshot.status_banner.unwrap();
     assert!(banner.contains("486 Busy Here"));
 }
@@ -258,12 +265,12 @@ fn chat_tracks_conversation_messages_and_delivery_failures() {
         }]
     );
     let snapshot = store.snapshot();
-    assert_eq!(snapshot.peers, vec!["sip:1001@example.com"]);
+    assert_eq!(snapshot.peers, vec!["sip:1001@example.com:5060"]);
     assert_eq!(
         snapshot.selected_peer.as_deref(),
-        Some("sip:1001@example.com")
+        Some("sip:1001@example.com:5060")
     );
-    let conversation = &snapshot.conversations["sip:1001@example.com"];
+    let conversation = &snapshot.conversations["sip:1001@example.com:5060"];
     assert_eq!(conversation.len(), 1);
     assert_eq!(conversation[0].id, 1);
     assert_eq!(conversation[0].sender, ChatSender::Local);
@@ -283,7 +290,7 @@ fn chat_tracks_conversation_messages_and_delivery_failures() {
             .is_empty()
     );
     assert_eq!(
-        store.snapshot().conversations["sip:1001@example.com"].len(),
+        store.snapshot().conversations["sip:1001@example.com:5060"].len(),
         1
     );
 
@@ -295,7 +302,14 @@ fn chat_tracks_conversation_messages_and_delivery_failures() {
         105,
     );
     let snapshot = store.snapshot();
-    let conversation = &snapshot.conversations["sip:1001@example.com"];
+    assert_eq!(
+        snapshot
+            .peer_names
+            .get("sip:1001@example.com:5060")
+            .map(String::as_str),
+        Some("Bob")
+    );
+    let conversation = &snapshot.conversations["sip:1001@example.com:5060"];
     assert_eq!(conversation.len(), 2);
     assert_eq!(conversation[1].id, 2);
     assert_eq!(conversation[1].sender, ChatSender::Remote);
@@ -312,7 +326,7 @@ fn chat_tracks_conversation_messages_and_delivery_failures() {
         106,
     );
     let snapshot = store.snapshot();
-    let conversation = &snapshot.conversations["sip:1001@example.com"];
+    let conversation = &snapshot.conversations["sip:1001@example.com:5060"];
     let local = conversation
         .iter()
         .find(|message| message.sender == ChatSender::Local)
@@ -345,7 +359,7 @@ fn chat_tracks_conversation_messages_and_delivery_failures() {
         108,
     );
     let snapshot = store.snapshot();
-    let conversation = &snapshot.conversations["sip:1001@example.com"];
+    let conversation = &snapshot.conversations["sip:1001@example.com:5060"];
     let local_messages: Vec<_> = conversation
         .iter()
         .filter(|message| message.sender == ChatSender::Local)
@@ -395,8 +409,12 @@ fn select_peer_and_engine_errors_update_visible_state() {
             .is_empty()
     );
     let snapshot = store.snapshot();
-    assert_eq!(snapshot.peers, vec!["sip:Zoe@pbx"]);
-    assert_eq!(snapshot.selected_peer.as_deref(), Some("sip:Zoe@pbx"));
+    assert_eq!(snapshot.peers, vec!["sip:Zoe@pbx:5060"]);
+    assert_eq!(snapshot.selected_peer.as_deref(), Some("sip:Zoe@pbx:5060"));
+    assert_eq!(
+        snapshot.peer_names.get("sip:Zoe@pbx:5060").map(String::as_str),
+        Some("Zoe")
+    );
 
     store.apply_sip_event(SipEvent::EngineError("engine offline".to_string()), 131);
     assert_eq!(
@@ -413,10 +431,13 @@ fn select_peer_normalizes_targets_and_rejects_bare_user_in_direct_mode() {
             .apply_ui_intent(UiIntent::SelectPeer("1002".to_string()), 132)
             .is_empty()
     );
-    assert_eq!(reg_store.snapshot().peers, vec!["sip:1002@example.com"]);
+    assert_eq!(
+        reg_store.snapshot().peers,
+        vec!["sip:1002@example.com:5060"]
+    );
     assert_eq!(
         reg_store.snapshot().selected_peer.as_deref(),
-        Some("sip:1002@example.com")
+        Some("sip:1002@example.com:5060")
     );
     let _ = reg_store.apply_ui_intent(
         UiIntent::SendChat {
@@ -425,7 +446,10 @@ fn select_peer_normalizes_targets_and_rejects_bare_user_in_direct_mode() {
         },
         133,
     );
-    assert_eq!(reg_store.snapshot().peers, vec!["sip:1002@example.com"]);
+    assert_eq!(
+        reg_store.snapshot().peers,
+        vec!["sip:1002@example.com:5060"]
+    );
 
     let mut direct_store = SessionStore::new(direct_config(), LOCAL_URI.to_string());
     assert!(
@@ -471,8 +495,47 @@ fn reconfiguring_resets_registration_and_call_but_keeps_chat_state() {
     let snapshot = store.snapshot();
     assert_eq!(snapshot.registration, RegistrationState::Disabled);
     assert!(snapshot.active_call.is_none());
-    assert_eq!(snapshot.peers, vec!["sip:1001@example.com"]);
+    assert_eq!(snapshot.peers, vec!["sip:1001@example.com:5060"]);
     assert_eq!(snapshot.conversations.len(), 1);
+}
+
+#[test]
+fn direct_peer_with_and_without_default_port_merge_and_record_name() {
+    let mut store = SessionStore::new(direct_config(), LOCAL_URI.to_string());
+    let commands = store.apply_ui_intent(
+        UiIntent::SendChat {
+            target: "sip:172.30.0.233".to_string(),
+            markdown: "ping".to_string(),
+        },
+        200,
+    );
+    assert_eq!(
+        commands,
+        vec![SipCommand::SendMessage {
+            target_uri: "sip:172.30.0.233".to_string(),
+            markdown: "ping".to_string(),
+        }]
+    );
+
+    store.apply_sip_event(
+        SipEvent::MessageReceived {
+            peer_uri: "\"Bob\" <sip:172.30.0.233:5060>".to_string(),
+            markdown: "pong".to_string(),
+        },
+        205,
+    );
+
+    let snapshot = store.snapshot();
+    assert_eq!(snapshot.peers, vec!["sip:172.30.0.233:5060"]);
+    assert_eq!(
+        snapshot
+            .peer_names
+            .get("sip:172.30.0.233:5060")
+            .map(String::as_str),
+        Some("Bob")
+    );
+    assert_eq!(snapshot.conversations.len(), 1);
+    assert_eq!(snapshot.conversations["sip:172.30.0.233:5060"].len(), 2);
 }
 
 #[test]

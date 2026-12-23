@@ -1,4 +1,7 @@
-use voxa_core::uri::{canonical_peer_key, normalize_target_uri};
+use voxa_core::uri::{
+    canonical_peer_key, format_peer_address, normalize_target_uri, parse_peer_display_name,
+    peer_uri_user,
+};
 use voxa_core::{AccountConfig, Config, ConfigError};
 
 fn config(registrar: bool) -> Config {
@@ -20,16 +23,23 @@ fn config(registrar: bool) -> Config {
 #[test]
 fn normalize_target_uri_accepts_and_canonicalizes_targets() {
     let cases: &[(&str, bool, &str)] = &[
-        ("sip:Alice@PBX:5060", false, "sip:Alice@pbx:5060"),
-        ("SIP:Alice@PBX:5060", false, "sip:Alice@pbx:5060"),
-        ("Alice@PBX:5060", false, "sip:Alice@pbx:5060"),
-        ("PBX:5060", false, "sip:pbx:5060"),
-        ("PBX:5060", true, "sip:pbx:5060"),
+        ("sip:Alice@PBX:5060", false, "sip:Alice@pbx"),
+        ("SIP:Alice@PBX:5060", false, "sip:Alice@pbx"),
+        ("Alice@PBX:5060", false, "sip:Alice@pbx"),
+        ("PBX:5060", false, "sip:pbx"),
+        ("PBX:5060", true, "sip:pbx"),
+        ("sip:172.30.0.233:5060", false, "sip:172.30.0.233"),
+        ("sip:172.30.0.233:5062", false, "sip:172.30.0.233:5062"),
         ("sip:PBX", false, "sip:pbx"),
         (
             "sip:alice@[2001:DB8::1]:5060",
             false,
-            "sip:alice@[2001:db8::1]:5060",
+            "sip:alice@[2001:db8::1]",
+        ),
+        (
+            "sip:alice@[2001:DB8::1]:5062",
+            false,
+            "sip:alice@[2001:db8::1]:5062",
         ),
         ("  sip:Bob@Host  ", false, "sip:Bob@host"),
         ("sip:USER@Host:1", false, "sip:USER@host:1"),
@@ -97,15 +107,82 @@ fn canonical_peer_key_strips_wrappers_and_normalizes_host() {
         ("sip:Alice@PBX:5060;transport=udp?X=1", "sip:Alice@pbx:5060"),
         ("SIP:ALICE@PBX:5060?header=1", "sip:ALICE@pbx:5060"),
         ("<sip:Bob@PBX:5060>?header=1", "sip:Bob@pbx:5060"),
-        (" sip:Bob@PBX ", "sip:Bob@pbx"),
+        (" sip:Bob@PBX ", "sip:Bob@pbx:5060"),
+        ("sip:172.30.0.233", "sip:172.30.0.233:5060"),
+        ("sip:172.30.0.233:5060", "sip:172.30.0.233:5060"),
+        ("sip:172.30.0.233:5062", "sip:172.30.0.233:5062"),
+        (
+            "sip:alice@[2001:DB8::1]",
+            "sip:alice@[2001:db8::1]:5060",
+        ),
         (
             "sip:alice@[2001:DB8::1]:5060;ob",
             "sip:alice@[2001:db8::1]:5060",
+        ),
+        (
+            "sip:alice@[2001:DB8::1]:5062",
+            "sip:alice@[2001:db8::1]:5062",
         ),
         ("Alice@PBX:5060", "Alice@pbx:5060"),
     ];
 
     for (input, expected) in cases {
         assert_eq!(canonical_peer_key(input), expected, "input={input:?}");
+    }
+}
+
+#[test]
+fn parse_peer_display_name_extracts_and_unescapes_name_addr() {
+    let cases = [
+        ("\"Alice\" <sip:1001@pbx:5060>", Some("Alice")),
+        ("\"Alice \\\"B\\\" \\\\ C\" <sip:a@b>", Some("Alice \"B\" \\ C")),
+        ("Alice <sip:172.30.0.233:5060>", Some("Alice")),
+        ("  \"  张三  \" <sip:172.30.0.233>  ", Some("张三")),
+        ("<sip:172.30.0.233:5060>", None),
+        ("\"   \" <sip:172.30.0.233:5060>", None),
+        ("sip:172.30.0.233:5060", None),
+        ("\"Bad\nName\" <sip:172.30.0.233>", None),
+        ("\"Unclosed <sip:172.30.0.233", None),
+    ];
+
+    for (input, expected) in cases {
+        assert_eq!(
+            parse_peer_display_name(input).as_deref(),
+            expected,
+            "input={input:?}"
+        );
+    }
+}
+
+#[test]
+fn format_peer_address_omits_default_port_and_preserves_custom_port() {
+    let cases = [
+        ("sip:172.30.0.233:5060", "172.30.0.233"),
+        ("sip:172.30.0.233", "172.30.0.233"),
+        ("sip:172.30.0.233:5062", "172.30.0.233:5062"),
+        ("\"Alice\" <sip:Alice@PBX:5060;ob>", "Alice@pbx"),
+        ("sip:1001@PBX:5062", "1001@pbx:5062"),
+        ("sip:alice@[2001:DB8::1]:5060", "alice@[2001:db8::1]"),
+        ("sip:alice@[2001:DB8::1]:5062", "alice@[2001:db8::1]:5062"),
+    ];
+
+    for (input, expected) in cases {
+        assert_eq!(format_peer_address(input), expected, "input={input:?}");
+    }
+}
+
+#[test]
+fn peer_uri_user_extracts_user_part_only_when_present() {
+    let cases = [
+        ("sip:1001@pbx:5060", Some("1001")),
+        ("\"Alice\" <sip:Alice@PBX:5060;ob>", Some("Alice")),
+        ("sip:172.30.0.233:5060", None),
+        ("sip:@pbx:5060", None),
+        ("sips:alice@pbx", None),
+        ("1001@pbx", Some("1001")),
+    ];
+
+    for (input, expected) in cases {
+        assert_eq!(peer_uri_user(input), expected, "input={input:?}");
     }
 }

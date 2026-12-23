@@ -11,7 +11,7 @@ use voxa_core::contracts::{
 use voxa_core::frame::FrameSlot;
 
 use crate::viewmodel::{
-    CallViewState, call_display, messages_for_selected_peer, parse_port, peer_rows,
+    CallViewState, call_display, messages_for_selected_peer, parse_port, peer_label, peer_rows,
     registration_display,
 };
 use crate::{AppWindow, CallState, ConfigState, SessionState, UiChannels};
@@ -425,6 +425,7 @@ fn apply_session(window: &AppWindow, snapshot: &SessionSnapshot) {
     let session = window.global::<SessionState>();
     let call_state = window.global::<CallState>();
 
+    session.set_local_display_name(snapshot.config.display_name.clone().into());
     session.set_local_uri(snapshot.local_uri.clone().into());
 
     let registration = registration_display(&snapshot.registration);
@@ -432,19 +433,30 @@ fn apply_session(window: &AppWindow, snapshot: &SessionSnapshot) {
     session.set_registration_tone(registration.tone.into());
     session.set_status_banner(snapshot.status_banner.clone().unwrap_or_default().into());
 
-    session.set_selected_peer(snapshot.selected_peer.clone().unwrap_or_default().into());
+    let selected = snapshot.selected_peer.as_deref().unwrap_or("");
+    session.set_selected_peer(selected.into());
+    if selected.is_empty() {
+        session.set_selected_peer_title("".into());
+        session.set_selected_peer_subtitle("".into());
+    } else {
+        let label = peer_label(selected, &snapshot.peer_names);
+        session.set_selected_peer_title(label.title.into());
+        session.set_selected_peer_subtitle(label.subtitle.into());
+    }
     let peers = peer_rows(snapshot);
     session.set_peers(ModelRc::new(VecModel::from(peers)));
     let messages = messages_for_selected_peer(snapshot);
     session.set_messages(ModelRc::new(VecModel::from(messages)));
 
-    let call = call_display(snapshot.active_call.as_ref());
+    let call = call_display(snapshot.active_call.as_ref(), &snapshot.peer_names);
     let incoming = call.state == CallViewState::Incoming;
     let active = call.state == CallViewState::Active;
     call_state.set_show_incoming(incoming);
     call_state.set_show_active_call(active);
     call_state.set_show_idle(call.state == CallViewState::Idle);
     call_state.set_peer_uri(call.peer_uri.into());
+    call_state.set_peer_title(call.peer_title.into());
+    call_state.set_peer_subtitle(call.peer_subtitle.into());
     call_state.set_phase_label(call.phase_label.into());
     call_state.set_has_video(call.has_video);
     call_state.set_mic_muted(call.mic_muted);

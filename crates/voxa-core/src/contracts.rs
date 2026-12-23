@@ -141,6 +141,7 @@ pub struct SessionSnapshot {
     pub active_call: Option<ActiveCall>,
     pub selected_peer: Option<String>,
     pub peers: Vec<String>,
+    pub peer_names: BTreeMap<String, String>,
     pub conversations: BTreeMap<String, Vec<ChatMessage>>,
     pub status_banner: Option<String>,
 }

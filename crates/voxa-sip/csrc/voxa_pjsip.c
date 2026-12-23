@@ -36,10 +36,12 @@ struct VoxaShim {
     int mic_muted;
     int camera_enabled;
     int video_enabled;
+    int is_registrar;
 
     pjsua_call_id last_state_call_id;
     int last_state_phase;
     int last_state_has_video;
+    char last_state_peer[512];
 };
 
 typedef struct voxa_vid_factory {
@@ -91,6 +93,91 @@ static void copy_string(char *dst, size_t cap, const char *src) {
         return;
     }
     snprintf(dst, cap, "%s", src);
+    dst[cap - 1] = '\0';
+}
+
+static size_t utf8_char_len(const unsigned char *s) {
+    if (s[0] < 0x80) {
+        return 1;
+    }
+    if ((s[0] & 0xE0) == 0xC0 && s[1] != '\0') {
+        return 2;
+    }
+    if ((s[0] & 0xF0) == 0xE0 && s[1] != '\0' && s[2] != '\0') {
+        return 3;
+    }
+    if ((s[0] & 0xF8) == 0xF0 && s[1] != '\0' && s[2] != '\0' && s[3] != '\0') {
+        return 4;
+    }
+    return 1;
+}
+
+static void format_name_addr(char *dst, size_t cap, const char *display_name,
+                             const char *uri) {
+    const unsigned char *p;
+    char escaped[384];
+    size_t out_len = 0;
+    size_t uri_len;
+    size_t max_name_bytes;
+
+    if (dst == NULL || cap == 0) {
+        return;
+    }
+    if (uri == NULL) {
+        dst[0] = '\0';
+        return;
+    }
+    uri_len = strlen(uri);
+    if (display_name == NULL || cap <= uri_len + 6) {
+        copy_string(dst, cap, uri);
+        return;
+    }
+
+    max_name_bytes = cap - uri_len - 6;
+    if (max_name_bytes >= sizeof(escaped)) {
+        max_name_bytes = sizeof(escaped) - 1;
+    }
+
+    p = (const unsigned char *)display_name;
+    while (*p != '\0') {
+        size_t len = utf8_char_len(p);
+        unsigned char b = p[0];
+        size_t need;
+
+        if (len == 1 && (b < 0x20 || b == 0x7f)) {
+            p += 1;
+            continue;
+        }
+        if (out_len == 0 && len == 1 && (b == ' ' || b == '\t')) {
+            p += 1;
+            continue;
+        }
+
+        need = (len == 1 && (b == '"' || b == '\\')) ? 2 : len;
+        if (out_len + need > max_name_bytes) {
+            break;
+        }
+        if (need == 2 && len == 1) {
+            escaped[out_len++] = '\\';
+            escaped[out_len++] = (char)b;
+        } else {
+            memcpy(escaped + out_len, p, len);
+            out_len += len;
+        }
+        p += len;
+    }
+
+    while (out_len > 0 &&
+           (escaped[out_len - 1] == ' ' || escaped[out_len - 1] == '\t')) {
+        out_len--;
+    }
+    escaped[out_len] = '\0';
+
+    if (out_len == 0) {
+        copy_string(dst, cap, uri);
+        return;
+    }
+    snprintf(dst, cap, "\"%s\" <%s>", escaped, uri);
     dst[cap - 1] = '\0';
 }
 
@@ -531,8 +618,152 @@ static void stop_local_preview(VoxaShim *shim) {
     pjsua_vid_preview_stop(shim->cap_dev_id);
 }
 
+static void trim_bounds(const char *ptr, size_t len, const char **out_start,
+                        size_t *out_len) {
+    while (len > 0 && (ptr[0] == ' ' || ptr[0] == '\t')) {
+        ptr++;
+        len--;
+    }
+    while (len > 0 && (ptr[len - 1] == ' ' || ptr[len - 1] == '\t')) {
+        len--;
+    }
+    *out_start = ptr;
+    *out_len = len;
+}
+
+static int extract_display_prefix(const pj_str_t *src, char *dst, size_t cap) {
+    const char *lt;
+    const char *gt;
+    const char *p;
+    size_t len;
+    size_t plen;
+
+    if (dst == NULL || cap == 0) {
+        return 0;
+    }
+    dst[0] = '\0';
+    if (src == NULL || src->ptr == NULL || src->slen <= 0) {
+        return 0;
+    }
+    len = (size_t)src->slen;
+    lt = (const char *)memchr(src->ptr, '<', len);
+    if (lt == NULL) {
+        return 0;
+    }
+    gt = (const char *)memchr(lt + 1, '>', len - (size_t)((lt + 1) - src->ptr));
+    if (gt == NULL) {
+        return 0;
+    }
+
+    trim_bounds(src->ptr, (size_t)(lt - src->ptr), &p, &plen);
+    if (plen == 0) {
+        return 0;
+    }
+    if (plen >= 2 && p[0] == '"' && p[plen - 1] == '"') {
+        const char *inner;
+        size_t inner_len;
+        trim_bounds(p + 1, plen - 2, &inner, &inner_len);
+        if (inner_len == 0) {
+            return 0;
+        }
+    }
+
+    if (plen >= cap) {
+        plen = cap - 1;
+    }
+    memcpy(dst, p, plen);
+    dst[plen] = '\0';
+    return 1;
+}
+
+static int extract_angle_uri(const pj_str_t *src, char *dst, size_t cap) {
+    const char *p;
+    const char *lt;
+    size_t len;
+    size_t ulen;
+
+    if (dst == NULL || cap == 0) {
+        return 0;
+    }
+    dst[0] = '\0';
+    if (src == NULL || src->ptr == NULL || src->slen <= 0) {
+        return 0;
+    }
+    len = (size_t)src->slen;
+    lt = (const char *)memchr(src->ptr, '<', len);
+    if (lt != NULL) {
+        const char *gt =
+            (const char *)memchr(lt + 1, '>', len - (size_t)((lt + 1) - src->ptr));
+        if (gt != NULL) {
+            trim_bounds(lt + 1, (size_t)(gt - (lt + 1)), &p, &ulen);
+        } else {
+            trim_bounds(src->ptr, len, &p, &ulen);
+        }
+    } else {
+        trim_bounds(src->ptr, len, &p, &ulen);
+    }
+
+    if (ulen == 0) {
+        return 0;
+    }
+    if (ulen >= cap) {
+        ulen = cap - 1;
+    }
+    memcpy(dst, p, ulen);
+    dst[ulen] = '\0';
+    return 1;
+}
+
+static pj_str_t resolve_call_peer(const VoxaShim *shim,
+                                  const pjsua_call_info *ci,
+                                  char *out, size_t cap) {
+    char uri_buf[320];
+    char prefix_buf[256];
+    const pj_str_t *uri_src;
+    int has_uri;
+    int has_name;
+
+    if (out == NULL || cap == 0) {
+        return pj_str("");
+    }
+    out[0] = '\0';
+    if (shim == NULL || ci == NULL) {
+        return pj_str(out);
+    }
+
+    if (shim->is_registrar) {
+        uri_src = &ci->remote_info;
+        has_name = extract_display_prefix(&ci->remote_info, prefix_buf,
+                                          sizeof(prefix_buf)) ||
+                   extract_display_prefix(&ci->remote_contact, prefix_buf,
+                                          sizeof(prefix_buf));
+    } else {
+        uri_src = ci->remote_contact.slen > 0 ? &ci->remote_contact
+                                              : &ci->remote_info;
+        has_name = extract_display_prefix(&ci->remote_contact, prefix_buf,
+                                          sizeof(prefix_buf)) ||
+                   extract_display_prefix(&ci->remote_info, prefix_buf,
+                                          sizeof(prefix_buf));
+    }
+
+    has_uri = extract_angle_uri(uri_src, uri_buf, sizeof(uri_buf));
+    if (!has_uri && uri_src != &ci->remote_info) {
+        has_uri = extract_angle_uri(&ci->remote_info, uri_buf, sizeof(uri_buf));
+    }
+
+    if (has_uri && has_name) {
+        snprintf(out, cap, "%s <%s>", prefix_buf, uri_buf);
+        out[cap - 1] = '\0';
+    } else if (has_uri) {
+        copy_string(out, cap, uri_buf);
+    }
+    return pj_str(out);
+}
+
 static void emit_call_state_once(VoxaShim *shim, const pjsua_call_info *ci,
                                  int phase) {
+    char peer_buf[512];
+    pj_str_t peer;
     int has_video;
     int outgoing;
 
@@ -544,18 +775,21 @@ static void emit_call_state_once(VoxaShim *shim, const pjsua_call_info *ci,
         stop_local_preview(shim);
         shim->camera_enabled = 0;
     }
+    peer = resolve_call_peer(shim, ci, peer_buf, sizeof(peer_buf));
     if (shim->last_state_call_id == ci->id &&
         shim->last_state_phase == phase &&
-        shim->last_state_has_video == has_video) {
+        shim->last_state_has_video == has_video &&
+        strcmp(shim->last_state_peer, peer_buf) == 0) {
         return;
     }
     shim->last_state_call_id = ci->id;
     shim->last_state_phase = phase;
     shim->last_state_has_video = has_video;
+    copy_string(shim->last_state_peer, sizeof(shim->last_state_peer), peer_buf);
 
     outgoing = ci->role == PJSIP_ROLE_UAC ? 1 : 0;
     emit_event_pjstr(shim, VOXA_EV_CALL_STATE, phase, has_video, outgoing,
-                     &ci->remote_info, &ci->state_text);
+                     &peer, &ci->state_text);
 }
 
 static pj_status_t ensure_local_preview(VoxaShim *shim) {
@@ -597,6 +831,9 @@ static void voxa_on_call_state(pjsua_call_id call_id, pjsip_event *e) {
 
     if (ci.state == PJSIP_INV_STATE_DISCONNECTED) {
         if (call_id == shim->active_call_id) {
+            char peer_buf[512];
+            pj_str_t peer;
+
             stop_local_preview(shim);
             pjsua_conf_adjust_rx_level(0, 1.0f);
             shim->mic_muted = 0;
@@ -605,9 +842,11 @@ static void voxa_on_call_state(pjsua_call_id call_id, pjsip_event *e) {
             shim->last_state_call_id = PJSUA_INVALID_ID;
             shim->last_state_phase = -1;
             shim->last_state_has_video = -1;
+            shim->last_state_peer[0] = '\0';
+            peer = resolve_call_peer(shim, &ci, peer_buf, sizeof(peer_buf));
             emit_event_pjstr(shim, VOXA_EV_CALL_ENDED,
                              (int)ci.last_status, 0, 0,
-                             &ci.remote_info, &ci.last_status_text);
+                             &peer, &ci.last_status_text);
         }
         return;
     }
@@ -636,6 +875,8 @@ static void voxa_on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id,
                                   pjsip_rx_data *rdata) {
     VoxaShim *shim = g_shim;
     pjsua_call_info ci;
+    char peer_buf[512];
+    pj_str_t peer;
     int has_video;
 
     PJ_UNUSED_ARG(acc_id);
@@ -647,11 +888,12 @@ static void voxa_on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id,
         return;
     }
 
+    peer = resolve_call_peer(shim, &ci, peer_buf, sizeof(peer_buf));
     if (shim->active_call_id != PJSUA_INVALID_ID &&
         shim->active_call_id != call_id) {
         pjsua_call_answer(call_id, 486, NULL, NULL);
         emit_event_pjstr(shim, VOXA_EV_BUSY_REJECTED, 486, 0, 0,
-                         &ci.remote_info, &ci.last_status_text);
+                         &peer, &ci.last_status_text);
         return;
     }
 
@@ -663,11 +905,12 @@ static void voxa_on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id,
     shim->last_state_call_id = call_id;
     shim->last_state_phase = VOXA_CALL_RINGING;
     shim->last_state_has_video = has_video;
+    copy_string(shim->last_state_peer, sizeof(shim->last_state_peer), peer_buf);
 
     pjsua_call_answer(call_id, 180, NULL, NULL);
     emit_event_pjstr(shim, VOXA_EV_INCOMING_CALL, 180,
                      has_video, ci.role == PJSIP_ROLE_UAC ? 1 : 0,
-                     &ci.remote_info, &ci.state_text);
+                     &peer, &ci.state_text);
 }
 
 static void voxa_on_call_media_state(pjsua_call_id call_id) {
@@ -847,7 +1090,7 @@ int voxa_shim_init(
     unsigned actual_port = 0;
     char local_uri[512];
     char domain_part[256];
-    char acc_id_uri[320];
+    char acc_id_uri[640];
     char reg_uri[280];
     const char *domain;
     const char *username;
@@ -882,9 +1125,11 @@ int voxa_shim_init(
     shim->mic_muted = 0;
     shim->camera_enabled = 1;
     shim->video_enabled = cfg->video_enabled ? 1 : 0;
+    shim->is_registrar = cfg->is_registrar ? 1 : 0;
     shim->last_state_call_id = PJSUA_INVALID_ID;
     shim->last_state_phase = -1;
     shim->last_state_has_video = -1;
+    shim->last_state_peer[0] = '\0';
     g_shim = shim;
 
     status = pjsua_create();
@@ -919,6 +1164,8 @@ int voxa_shim_init(
         set_status_error(err_buf, err_cap, "pjsua_init failed", status);
         goto on_error;
     }
+    pjsip_cfg()->endpt.allow_port_in_fromto_hdr =
+        shim->is_registrar ? PJ_FALSE : PJ_TRUE;
 
     status = pjmedia_vid_register_factory(&voxa_vid_factory_create, NULL);
     if (status != PJ_SUCCESS) {
@@ -1034,9 +1281,10 @@ int voxa_shim_init(
             domain += 4;
         }
         snprintf(domain_part, sizeof(domain_part), "%s", domain);
-        snprintf(acc_id_uri, sizeof(acc_id_uri), "sip:%s@%s",
+        snprintf(local_uri, sizeof(local_uri), "sip:%s@%s",
                  username, domain_part);
-        snprintf(local_uri, sizeof(local_uri), "%s", acc_id_uri);
+        format_name_addr(acc_id_uri, sizeof(acc_id_uri),
+                         cfg->display_name, local_uri);
 
         pjsua_acc_config_default(&acc_cfg);
         acc_cfg.id = pj_str(acc_id_uri);
@@ -1107,7 +1355,9 @@ int voxa_shim_init(
         }
         status = pjsua_acc_get_config(acc_id, tmp_pool, &acc_cfg);
         if (status == PJ_SUCCESS) {
-            acc_cfg.id = pj_str(local_uri);
+            format_name_addr(acc_id_uri, sizeof(acc_id_uri),
+                             cfg->display_name, local_uri);
+            acc_cfg.id = pj_str(acc_id_uri);
             acc_cfg.vid_cap_dev = shim->cap_dev_id;
             acc_cfg.vid_rend_dev = shim->remote_rend_id;
             acc_cfg.vid_in_auto_show = PJ_TRUE;
@@ -1196,6 +1446,7 @@ int voxa_shim_dial(
     shim->last_state_call_id = PJSUA_INVALID_ID;
     shim->last_state_phase = -1;
     shim->last_state_has_video = -1;
+    shim->last_state_peer[0] = '\0';
 
     status = pjsua_call_make_call(shim->acc_id, &target, &opt, NULL, NULL,
                                   &call_id);

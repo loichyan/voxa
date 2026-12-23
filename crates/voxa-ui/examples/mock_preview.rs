@@ -226,13 +226,17 @@ fn run_mock_backend(
 }
 
 fn initial_snapshot(config: &Config) -> SessionSnapshot {
+    let bob = "sip:172.30.0.233:5060".to_string();
+    let carol = "sip:172.30.0.234:5062".to_string();
+    let unnamed = "sip:172.30.0.235:5060".to_string();
+
     let mut conversations = BTreeMap::new();
     conversations.insert(
-        "1001".to_string(),
+        bob.clone(),
         vec![
             ChatMessage {
                 id: 1,
-                peer_uri: "1001".to_string(),
+                peer_uri: bob.clone(),
                 sender: ChatSender::Remote,
                 markdown: "你好！这是包含 **粗体**、*斜体*、`行内代码` 的 Markdown 消息。\n\n- 第一项\n- 第二项\n\n[Slint 官网](https://slint.dev)".to_string(),
                 timestamp_epoch_sec: 1_735_689_600,
@@ -240,7 +244,7 @@ fn initial_snapshot(config: &Config) -> SessionSnapshot {
             },
             ChatMessage {
                 id: 2,
-                peer_uri: "1001".to_string(),
+                peer_uri: bob.clone(),
                 sender: ChatSender::Local,
                 markdown: "收到，**Markdown** 渲染正常。".to_string(),
                 timestamp_epoch_sec: 1_735_689_660,
@@ -249,10 +253,10 @@ fn initial_snapshot(config: &Config) -> SessionSnapshot {
         ],
     );
     conversations.insert(
-        "1002".to_string(),
+        carol.clone(),
         vec![ChatMessage {
             id: 3,
-            peer_uri: "1002".to_string(),
+            peer_uri: carol.clone(),
             sender: ChatSender::Remote,
             markdown: "*第二条会话* 的消息。".to_string(),
             timestamp_epoch_sec: 1_735_689_720,
@@ -260,13 +264,18 @@ fn initial_snapshot(config: &Config) -> SessionSnapshot {
         }],
     );
 
+    let mut peer_names = BTreeMap::new();
+    peer_names.insert(bob.clone(), "Bob".to_string());
+    peer_names.insert(carol.clone(), "Carol".to_string());
+
     let mut snapshot = SessionSnapshot {
         config: config.clone(),
         local_uri: String::new(),
         registration: RegistrationState::Disabled,
         active_call: None,
-        selected_peer: Some("1001".to_string()),
-        peers: vec!["1001".to_string(), "1002".to_string()],
+        selected_peer: Some(bob.clone()),
+        peers: vec![bob, carol, unnamed],
+        peer_names,
         conversations,
         status_banner: Some("模拟后端：点击“视频”拨号可预览 30fps 彩条画面。".to_string()),
     };
@@ -275,18 +284,11 @@ fn initial_snapshot(config: &Config) -> SessionSnapshot {
 }
 
 fn refresh_identity(snapshot: &mut SessionSnapshot) {
-    let name = if snapshot.config.display_name.trim().is_empty() {
-        "voxa"
-    } else {
-        snapshot.config.display_name.trim()
-    };
     snapshot.local_uri = match &snapshot.config.account {
         AccountConfig::Registrar {
             domain, username, ..
-        } => format!("sip:{username}@{domain}:{}", snapshot.config.bind_port),
-        AccountConfig::Direct => {
-            format!("sip:{name}@192.168.1.20:{}", snapshot.config.bind_port)
-        }
+        } => format!("sip:{username}@{domain}"),
+        AccountConfig::Direct => format!("sip:192.168.1.20:{}", snapshot.config.bind_port),
     };
     snapshot.registration = match &snapshot.config.account {
         AccountConfig::Registrar { .. } => RegistrationState::Registered,

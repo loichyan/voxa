@@ -248,7 +248,8 @@ fn message_round_trip_delivers_markdown() {
     let peer = Peer::spawn(child_port, "receive_message", None);
     let peer_uri = peer.local_uri();
 
-    let engine = PjsipEngine::start(test_config(free_udp_port())).expect("start engine");
+    let caller_port = free_udp_port();
+    let engine = PjsipEngine::start(test_config(caller_port)).expect("start engine");
     let markdown = "**hello** _voxa_ `sip` [link](https://example.com)";
     engine
         .send(SipCommand::SendMessage {
@@ -275,6 +276,11 @@ fn message_round_trip_delivers_markdown() {
     }
 
     let line = peer.wait_line_contains("MESSAGE_RECEIVED ", Duration::from_secs(10));
+    assert!(line.contains("voxa-sip-test"), "line was {line:?}");
+    assert!(
+        line.contains(&format!(":{caller_port}")),
+        "expected non-default port :{caller_port} in {line:?}"
+    );
     assert!(line.contains(markdown), "line was {line:?}");
 }
 
@@ -284,7 +290,8 @@ fn video_call_exchanges_frames_both_ways() {
     let peer = Peer::spawn(peer_port, "answer_hold_video", None);
     let peer_uri = peer.local_uri();
 
-    let engine = PjsipEngine::start(test_config(free_udp_port())).expect("start engine");
+    let caller_port = free_udp_port();
+    let engine = PjsipEngine::start(test_config(caller_port)).expect("start engine");
     engine
         .send(SipCommand::Dial {
             target_uri: peer_uri,
@@ -298,7 +305,30 @@ fn video_call_exchanges_frames_both_ways() {
             SipEvent::CallStateChanged(Some(call)) if call.phase == CallPhase::Confirmed
         )
     });
+    if let SipEvent::CallStateChanged(Some(call)) = &state {
+        assert_eq!(
+            voxa_core::uri::parse_peer_display_name(&call.peer_uri).as_deref(),
+            Some("voxa-peer"),
+            "caller should sync callee display name from Contact: {}",
+            call.peer_uri
+        );
+        assert!(
+            call.peer_uri.contains(&format!(":{peer_port}")),
+            "caller peer URI should keep :{peer_port}: {}",
+            call.peer_uri
+        );
+    }
     assert_eq!(confirmed_event(state), CallPhase::Confirmed);
+
+    let incoming_line = peer.wait_line_contains("INCOMING_CALL ", Duration::from_secs(10));
+    assert!(
+        incoming_line.contains("voxa-sip-test"),
+        "callee should see caller display name in {incoming_line:?}"
+    );
+    assert!(
+        incoming_line.contains(&format!(":{caller_port}")),
+        "callee should see caller port :{caller_port} in {incoming_line:?}"
+    );
 
     let (local_seq, remote_seq) = wait_for_video_frames(&engine, Duration::from_secs(20));
     assert!(local_seq > 0);

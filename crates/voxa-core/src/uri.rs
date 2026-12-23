@@ -1,5 +1,7 @@
 use crate::contracts::{AccountConfig, Config, ConfigError};
 
+const DEFAULT_SIP_PORT: &str = "5060";
+
 pub fn normalize_target_uri(input: &str, cfg: &Config) -> Result<String, ConfigError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -37,23 +39,97 @@ pub fn normalize_target_uri(input: &str, cfg: &Config) -> Result<String, ConfigE
 }
 
 pub fn canonical_peer_key(uri: &str) -> String {
-    let trimmed = uri.trim();
-    let target = extract_angle_content(trimmed).trim();
-    let target = match target.find([';', '?']) {
-        Some(index) => target[..index].trim(),
-        None => target,
-    };
+    let target = strip_uri_target(uri);
     if target.is_empty() {
         return String::new();
     }
 
     if let Some((scheme, rest)) = split_scheme(target) {
-        return format!("{}:{}", scheme.to_ascii_lowercase(), canonical_rest(rest));
+        let scheme = scheme.to_ascii_lowercase();
+        let canonical = if scheme == "sip" {
+            canonical_rest(rest, true)
+        } else {
+            canonical_rest(rest, false)
+        };
+        return format!("{scheme}:{canonical}");
     }
     if target.contains('@') || target.contains(':') {
-        return canonical_rest(target);
+        return canonical_rest(target, false);
     }
     target.to_string()
+}
+
+pub fn parse_peer_display_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let start = trimmed.find('<')?;
+    let remainder = &trimmed[start + 1..];
+    remainder.find('>')?;
+
+    let prefix = trimmed[..start].trim();
+    if prefix.is_empty() {
+        return None;
+    }
+
+    let unescaped = if prefix.len() >= 2 && prefix.starts_with('"') && prefix.ends_with('"') {
+        let inner = &prefix[1..prefix.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                out.push(chars.next().unwrap_or('\\'));
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    } else {
+        prefix.to_string()
+    };
+
+    let name = unescaped.trim();
+    if name.is_empty() || name.chars().any(char::is_control) {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+pub fn format_peer_address(uri: &str) -> String {
+    let target = strip_uri_target(uri);
+    if target.is_empty() {
+        return String::new();
+    }
+
+    let rest = match split_scheme(target) {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("sip") => rest,
+        _ => target,
+    };
+
+    if let Some((user, hostport)) = rest.split_once('@') {
+        if !hostport.contains('@') {
+            return format!("{user}@{}", format_host_port(hostport));
+        }
+        return rest.to_string();
+    }
+    format_host_port(rest)
+}
+
+pub fn peer_uri_user(uri: &str) -> Option<&str> {
+    let target = strip_uri_target(uri);
+    if target.is_empty() {
+        return None;
+    }
+
+    let rest = match split_scheme(target) {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("sip") => rest,
+        Some(_) => return None,
+        None => target,
+    };
+
+    let (user, hostport) = rest.split_once('@')?;
+    if user.is_empty() || hostport.contains('@') {
+        return None;
+    }
+    Some(user)
 }
 
 fn invalid(message: impl Into<String>) -> ConfigError {
@@ -109,7 +185,11 @@ fn normalize_host_port(hostport: &str) -> Result<String, ConfigError> {
             return Err(invalid("SIP URI has trailing data after IPv6 host"));
         };
         validate_port(port)?;
-        return Ok(format!("[{host}]:{port}"));
+        return if port == DEFAULT_SIP_PORT {
+            Ok(format!("[{host}]"))
+        } else {
+            Ok(format!("[{host}]:{port}"))
+        };
     }
 
     let (host, port) = match hostport.find(':') {
@@ -131,7 +211,11 @@ fn normalize_host_port(hostport: &str) -> Result<String, ConfigError> {
     match port {
         Some(port) => {
             validate_port(port)?;
-            Ok(format!("{host}:{port}"))
+            if port == DEFAULT_SIP_PORT {
+                Ok(host)
+            } else {
+                Ok(format!("{host}:{port}"))
+            }
         }
         None => Ok(host),
     }
@@ -149,6 +233,14 @@ fn validate_port(port: &str) -> Result<(), ConfigError> {
 
 fn has_space_or_control(value: &str) -> bool {
     value.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn strip_uri_target(uri: &str) -> &str {
+    let target = extract_angle_content(uri.trim()).trim();
+    match target.find([';', '?']) {
+        Some(index) => target[..index].trim(),
+        None => target,
+    }
 }
 
 fn extract_angle_content(input: &str) -> &str {
@@ -178,23 +270,65 @@ fn split_scheme(value: &str) -> Option<(&str, &str)> {
     Some((scheme, rest))
 }
 
-fn canonical_rest(rest: &str) -> String {
+fn canonical_rest(rest: &str, default_sip_port: bool) -> String {
     if let Some((user, hostport)) = rest.split_once('@') {
         if !hostport.contains('@') {
-            return format!("{user}@{}", canonical_host_port(hostport));
+            return format!("{user}@{}", canonical_host_port(hostport, default_sip_port));
         }
         return rest.to_string();
     }
-    canonical_host_port(rest)
+    canonical_host_port(rest, default_sip_port)
 }
 
-fn canonical_host_port(hostport: &str) -> String {
+fn canonical_host_port(hostport: &str, default_sip_port: bool) -> String {
     if let Some(rest) = hostport.strip_prefix('[') {
         if let Some(close_index) = rest.find(']') {
             let host = rest[..close_index].to_ascii_lowercase();
             let after_host = &rest[close_index + 1..];
             if let Some(port) = after_host.strip_prefix(':') {
                 return format!("[{host}]:{port}");
+            }
+            if after_host.is_empty() {
+                return if default_sip_port {
+                    format!("[{host}]:{DEFAULT_SIP_PORT}")
+                } else {
+                    format!("[{host}]")
+                };
+            }
+        }
+        return hostport.to_ascii_lowercase();
+    }
+
+    match hostport.rsplit_once(':') {
+        Some((host, port))
+            if !host.contains(':')
+                && !port.is_empty()
+                && port.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            format!("{}:{port}", host.to_ascii_lowercase())
+        }
+        _ => {
+            let host = hostport.to_ascii_lowercase();
+            if default_sip_port {
+                format!("{host}:{DEFAULT_SIP_PORT}")
+            } else {
+                host
+            }
+        }
+    }
+}
+
+fn format_host_port(hostport: &str) -> String {
+    if let Some(rest) = hostport.strip_prefix('[') {
+        if let Some(close_index) = rest.find(']') {
+            let host = rest[..close_index].to_ascii_lowercase();
+            let after_host = &rest[close_index + 1..];
+            if let Some(port) = after_host.strip_prefix(':') {
+                return if port == DEFAULT_SIP_PORT {
+                    format!("[{host}]")
+                } else {
+                    format!("[{host}]:{port}")
+                };
             }
             if after_host.is_empty() {
                 return format!("[{host}]");
@@ -209,7 +343,12 @@ fn canonical_host_port(hostport: &str) -> String {
                 && !port.is_empty()
                 && port.bytes().all(|byte| byte.is_ascii_digit()) =>
         {
-            format!("{}:{port}", host.to_ascii_lowercase())
+            let host = host.to_ascii_lowercase();
+            if port == DEFAULT_SIP_PORT {
+                host
+            } else {
+                format!("{host}:{port}")
+            }
         }
         _ => hostport.to_ascii_lowercase(),
     }

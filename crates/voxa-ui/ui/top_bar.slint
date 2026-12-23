@@ -19,6 +19,14 @@ export component TopStatusBar inherits Rectangle {
             font-weight: 600;
             vertical-alignment: center;
         }
+        if SessionState.local-display-name != "" : Text {
+            text: SessionState.local-display-name;
+            color: Theme.ink;
+            font-size: Theme.fs-label;
+            font-weight: 500;
+            horizontal-stretch: 0;
+            vertical-alignment: center;
+        }
         Text {
             text: SessionState.local-uri;
             color: Theme.ink-2;

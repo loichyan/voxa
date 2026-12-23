@@ -1,5 +1,7 @@
 export struct PeerRow {
     uri: string,
+    title: string,
+    subtitle: string,
     selected: bool,
 }
 
@@ -35,6 +37,7 @@ export global ConfigState {
 }
 
 export global SessionState {
+    in-out property <string> local-display-name;
     in-out property <string> local-uri;
     in-out property <string> registration-label: "直连";
     in-out property <string> registration-tone: "idle";
@@ -42,6 +45,8 @@ export global SessionState {
     in-out property <string> dial-target;
     in-out property <[PeerRow]> peers;
     in-out property <string> selected-peer;
+    in-out property <string> selected-peer-title;
+    in-out property <string> selected-peer-subtitle;
     in-out property <[ChatMessageView]> messages;
     in-out property <string> chat-input;
 
@@ -57,6 +62,8 @@ export global CallState {
     in-out property <bool> show-active-call: false;
     in-out property <bool> show-idle: true;
     in-out property <string> peer-uri;
+    in-out property <string> peer-title;
+    in-out property <string> peer-subtitle;
     in-out property <string> phase-label: "等待拨号或来电";
     in-out property <bool> has-video: false;
     in-out property <bool> mic-muted: false;

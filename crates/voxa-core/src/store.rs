@@ -4,7 +4,7 @@ use crate::contracts::{
     AccountConfig, ActiveCall, CallDirection, CallPhase, ChatMessage, ChatSender, Config,
     RegistrationState, SessionSnapshot, SipCommand, SipEvent, UiIntent,
 };
-use crate::uri::{canonical_peer_key, normalize_target_uri};
+use crate::uri::{canonical_peer_key, normalize_target_uri, parse_peer_display_name};
 
 pub struct SessionStore {
     config: Config,
@@ -13,6 +13,7 @@ pub struct SessionStore {
     active_call: Option<ActiveCall>,
     selected_peer: Option<String>,
     peers: Vec<String>,
+    peer_names: BTreeMap<String, String>,
     conversations: BTreeMap<String, Vec<ChatMessage>>,
     next_message_id: u64,
     status_banner: Option<String>,
@@ -28,6 +29,7 @@ impl SessionStore {
             active_call: None,
             selected_peer: None,
             peers: Vec::new(),
+            peer_names: BTreeMap::new(),
             conversations: BTreeMap::new(),
             next_message_id: 1,
             status_banner: None,
@@ -49,6 +51,7 @@ impl SessionStore {
             active_call: self.active_call.clone(),
             selected_peer: self.selected_peer.clone(),
             peers: self.peers.clone(),
+            peer_names: self.peer_names.clone(),
             conversations: self.conversations.clone(),
             status_banner: self.status_banner.clone(),
         }
@@ -62,6 +65,7 @@ impl SessionStore {
                 offer_has_video,
             } => {
                 let peer = canonical_peer_key(&peer_uri);
+                self.record_peer_name(&peer, &peer_uri);
                 self.ensure_peer(&peer);
                 self.select_if_none(&peer);
                 self.active_call = Some(ActiveCall {
@@ -76,6 +80,7 @@ impl SessionStore {
             SipEvent::CallStateChanged(call) => match call {
                 Some(mut active) => {
                     let peer = canonical_peer_key(&active.peer_uri);
+                    self.record_peer_name(&peer, &active.peer_uri);
                     active.peer_uri = peer;
                     self.ensure_peer(&active.peer_uri);
                     self.active_call = Some(active);
@@ -105,6 +110,7 @@ impl SessionStore {
             }
             SipEvent::MessageReceived { peer_uri, markdown } => {
                 let peer = canonical_peer_key(&peer_uri);
+                self.record_peer_name(&peer, &peer_uri);
                 self.ensure_peer(&peer);
                 self.select_if_none(&peer);
                 self.push_message(&peer, ChatSender::Remote, markdown, now_epoch_sec);
@@ -143,12 +149,14 @@ impl SessionStore {
                 }
                 let candidate_key = canonical_peer_key(trimmed);
                 if self.peers.iter().any(|existing| existing == &candidate_key) {
+                    self.record_peer_name(&candidate_key, trimmed);
                     self.selected_peer = Some(candidate_key);
                     return Vec::new();
                 }
                 match normalize_target_uri(&candidate_key, &self.config) {
                     Ok(normalized) => {
                         let peer = canonical_peer_key(&normalized);
+                        self.record_peer_name(&peer, trimmed);
                         self.ensure_peer(&peer);
                         self.selected_peer = Some(peer);
                     }
@@ -258,6 +266,12 @@ impl SessionStore {
     fn ensure_peer(&mut self, peer: &str) {
         if !self.peers.iter().any(|existing| existing == peer) {
             self.peers.push(peer.to_string());
+        }
+    }
+
+    fn record_peer_name(&mut self, peer_key: &str, raw_uri: &str) {
+        if let Some(name) = parse_peer_display_name(raw_uri) {
+            self.peer_names.insert(peer_key.to_string(), name);
         }
     }
 
