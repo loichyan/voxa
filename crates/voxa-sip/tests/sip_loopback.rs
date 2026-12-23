@@ -497,6 +497,65 @@ fn audio_only_answer_to_video_offer_reports_no_video_on_both_ends() {
         });
     }
 
+    assert!(
+        slot_cleared(&engine.local_video()),
+        "caller local preview should be cleared after downgrade to audio-only"
+    );
+    thread::sleep(Duration::from_millis(150));
+    assert!(
+        slot_cleared(&engine.local_video()),
+        "caller local preview should remain stopped after downgrade to audio-only"
+    );
+
+    engine
+        .send(SipCommand::HangupOrReject)
+        .expect("hangup command");
+    wait_event(&engine, Duration::from_secs(10), |event| {
+        matches!(event, SipEvent::CallEnded { .. })
+    });
+}
+
+#[test]
+fn audio_offer_forced_video_answer_stays_audio_only_without_preview() {
+    let peer = Peer::spawn(free_udp_port(), "answer_force_video", None);
+    let peer_uri = peer.local_uri();
+
+    let engine = PjsipEngine::start(test_config(free_udp_port())).expect("start engine");
+    engine
+        .send(SipCommand::Dial {
+            target_uri: peer_uri,
+            with_video: false,
+        })
+        .expect("dial audio-only");
+
+    let confirmed = wait_event(&engine, Duration::from_secs(20), |event| {
+        matches!(
+            event,
+            SipEvent::CallStateChanged(Some(call)) if call.phase == CallPhase::Confirmed
+        )
+    });
+    match confirmed {
+        SipEvent::CallStateChanged(Some(call)) => {
+            assert!(!call.has_video, "audio offer must stay audio-only");
+            assert!(!call.camera_enabled, "camera must stay off on audio call");
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    let callee_video = peer.wait_line_contains("CALL_CONFIRMED_VIDEO ", Duration::from_secs(10));
+    assert!(
+        callee_video.contains("CALL_CONFIRMED_VIDEO false"),
+        "callee line was {callee_video:?}"
+    );
+    let callee_cleared = peer.wait_line_contains("LOCAL_VIDEO_CLEARED ", Duration::from_secs(10));
+    assert!(
+        callee_cleared.contains("LOCAL_VIDEO_CLEARED true"),
+        "callee preview was not cleared: {callee_cleared:?}"
+    );
+    thread::sleep(Duration::from_millis(150));
+    assert!(slot_cleared(&engine.local_video()));
+    assert!(slot_cleared(&engine.remote_video()));
+
     engine
         .send(SipCommand::HangupOrReject)
         .expect("hangup command");

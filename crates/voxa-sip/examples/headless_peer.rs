@@ -139,7 +139,9 @@ fn main() -> ExitCode {
 
     let mode = args.mode.as_str();
     let answer_audio_only = mode == "answer_audio_only";
+    let answer_force_video = mode == "answer_force_video";
     let auto_answer = answer_audio_only
+        || answer_force_video
         || matches!(
             mode,
             "echo_answer_video" | "answer_hold_video" | "answer_video"
@@ -184,7 +186,8 @@ fn main() -> ExitCode {
                 } => {
                     say!("INCOMING_CALL {peer_uri} {offer_has_video}");
                     if auto_answer {
-                        let accept_video = !answer_audio_only && offer_has_video;
+                        let accept_video =
+                            answer_force_video || (!answer_audio_only && offer_has_video);
                         match engine.send(SipCommand::AcceptIncoming {
                             with_video: accept_video,
                         }) {
@@ -209,6 +212,10 @@ fn main() -> ExitCode {
                             video_reported = false;
                             say!("CALL_CONFIRMED {}", call.peer_uri);
                             say!("CALL_CONFIRMED_VIDEO {}", call.has_video);
+                            say!(
+                                "LOCAL_VIDEO_CLEARED {}",
+                                slot_cleared(&engine.local_video())
+                            );
                         }
                         CallPhase::Dialing | CallPhase::Ringing => {
                             call_confirmed = false;

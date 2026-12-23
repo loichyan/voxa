@@ -474,3 +474,25 @@ fn reconfiguring_resets_registration_and_call_but_keeps_chat_state() {
     assert_eq!(snapshot.peers, vec!["sip:1001@example.com"]);
     assert_eq!(snapshot.conversations.len(), 1);
 }
+
+#[test]
+fn incoming_audio_only_call_clamps_accept_video_and_ignores_camera_toggle() {
+    let mut store = SessionStore::new(direct_config(), LOCAL_URI.to_string());
+    store.apply_sip_event(
+        SipEvent::IncomingCall {
+            peer_uri: "\"Bob\" <sip:172.30.0.233:5060>".to_string(),
+            offer_has_video: false,
+        },
+        300,
+    );
+    assert_eq!(
+        store.apply_ui_intent(UiIntent::AcceptIncoming { with_video: true }, 301),
+        vec![SipCommand::AcceptIncoming { with_video: false }]
+    );
+    assert!(
+        store
+            .apply_ui_intent(UiIntent::SetCameraEnabled(true), 302)
+            .is_empty()
+    );
+    assert!(!store.snapshot().active_call.unwrap().camera_enabled);
+}

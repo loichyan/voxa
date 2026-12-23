@@ -303,7 +303,7 @@ fn dispatch_command(shim: *mut ffi::VoxaShim, context: &CallbackContext, command
             });
             if ok {
                 context.mic_muted.store(false, Ordering::Release);
-                context.camera_enabled.store(true, Ordering::Release);
+                context.camera_enabled.store(with_video, Ordering::Release);
             }
         }
         SipCommand::AcceptIncoming { with_video } => {
@@ -472,13 +472,19 @@ unsafe extern "C" fn voxa_on_event(
                 } else {
                     CallDirection::Incoming
                 };
+                let has_video = flag_a != 0;
+                if phase == CallPhase::Confirmed && !has_video {
+                    context.local_video.clear();
+                    context.remote_video.clear();
+                    context.camera_enabled.store(false, Ordering::Release);
+                }
                 SipEvent::CallStateChanged(Some(ActiveCall {
                     peer_uri: peer,
                     direction,
                     phase,
-                    has_video: flag_a != 0,
+                    has_video,
                     mic_muted: context.mic_muted.load(Ordering::Acquire),
-                    camera_enabled: context.camera_enabled.load(Ordering::Acquire),
+                    camera_enabled: has_video && context.camera_enabled.load(Ordering::Acquire),
                 }))
             };
             try_send_event(context, event);

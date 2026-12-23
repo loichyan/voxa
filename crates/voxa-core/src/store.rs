@@ -187,14 +187,14 @@ impl SessionStore {
                 }]
             }
             UiIntent::AcceptIncoming { with_video } => {
-                let can_accept = matches!(
-                    &self.active_call,
-                    Some(call)
-                        if call.direction == CallDirection::Incoming
-                            && call.phase == CallPhase::Ringing
-                );
-                if can_accept {
-                    vec![SipCommand::AcceptIncoming { with_video }]
+                if let Some(call) = &self.active_call
+                    && call.direction == CallDirection::Incoming
+                    && call.phase == CallPhase::Ringing
+                {
+                    let effective_video = with_video && call.has_video;
+                    vec![SipCommand::AcceptIncoming {
+                        with_video: effective_video,
+                    }]
                 } else {
                     Vec::new()
                 }
@@ -215,7 +215,9 @@ impl SessionStore {
                 }
             }
             UiIntent::SetCameraEnabled(enabled) => {
-                if let Some(call) = self.active_call.as_mut() {
+                if let Some(call) = self.active_call.as_mut()
+                    && call.has_video
+                {
                     call.camera_enabled = enabled;
                     vec![SipCommand::SetCameraEnabled(enabled)]
                 } else {

@@ -129,13 +129,17 @@ fn run_mock_backend(
                 }
             }
             UiIntent::AcceptIncoming { with_video } => {
-                if let Some(call) = snapshot.active_call.as_mut() {
+                let effective_video = if let Some(call) = snapshot.active_call.as_mut() {
+                    let effective = with_video && call.has_video;
                     call.phase = CallPhase::Confirmed;
-                    call.has_video = with_video;
-                    call.camera_enabled = with_video;
-                }
-                video_active = with_video;
-                if with_video {
+                    call.has_video = effective;
+                    call.camera_enabled = effective;
+                    effective
+                } else {
+                    false
+                };
+                video_active = effective_video;
+                if effective_video {
                     last_frame_at = Instant::now() - FRAME_INTERVAL;
                 } else {
                     local_video.clear();

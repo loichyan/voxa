@@ -53,10 +53,10 @@ export component CallStage inherits Rectangle {
                             primary: !CallState.has-video;
                             clicked => { CallState.accept-audio(); }
                         }
-                        SoftButton {
+                        if CallState.has-video : SoftButton {
                             text: "视频接听";
                             icon: Icons.video;
-                            primary: CallState.has-video;
+                            primary: true;
                             clicked => { CallState.accept-video(); }
                         }
                         SoftButton {
@@ -171,7 +171,7 @@ export component CallStage inherits Rectangle {
                 checked: CallState.mic-muted;
                 clicked => { CallState.toggle-mic(); }
             }
-            SoftButton {
+            if CallState.has-video : SoftButton {
                 text: CallState.camera-enabled ? "关闭摄像头" : "开启摄像头";
                 icon: CallState.camera-enabled ? Icons.video : Icons.video-off;
                 checked: !CallState.camera-enabled;

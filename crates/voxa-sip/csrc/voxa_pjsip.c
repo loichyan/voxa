@@ -524,6 +524,13 @@ static int effective_call_has_video(const VoxaShim *shim,
     return ci->setting.vid_cnt > 0 ? 1 : 0;
 }
 
+static void stop_local_preview(VoxaShim *shim) {
+    if (shim == NULL || shim->cap_dev_id == PJMEDIA_VID_INVALID_DEV) {
+        return;
+    }
+    pjsua_vid_preview_stop(shim->cap_dev_id);
+}
+
 static void emit_call_state_once(VoxaShim *shim, const pjsua_call_info *ci,
                                  int phase) {
     int has_video;
@@ -533,6 +540,10 @@ static void emit_call_state_once(VoxaShim *shim, const pjsua_call_info *ci,
         return;
     }
     has_video = effective_call_has_video(shim, ci);
+    if (phase == VOXA_CALL_CONFIRMED && !has_video) {
+        stop_local_preview(shim);
+        shim->camera_enabled = 0;
+    }
     if (shim->last_state_call_id == ci->id &&
         shim->last_state_phase == phase &&
         shim->last_state_has_video == has_video) {
@@ -545,13 +556,6 @@ static void emit_call_state_once(VoxaShim *shim, const pjsua_call_info *ci,
     outgoing = ci->role == PJSIP_ROLE_UAC ? 1 : 0;
     emit_event_pjstr(shim, VOXA_EV_CALL_STATE, phase, has_video, outgoing,
                      &ci->remote_info, &ci->state_text);
-}
-
-static void stop_local_preview(VoxaShim *shim) {
-    if (shim == NULL || shim->cap_dev_id == PJMEDIA_VID_INVALID_DEV) {
-        return;
-    }
-    pjsua_vid_preview_stop(shim->cap_dev_id);
 }
 
 static pj_status_t ensure_local_preview(VoxaShim *shim) {
@@ -732,6 +736,10 @@ static void voxa_on_call_media_state(pjsua_call_id call_id) {
     }
 
     if (ci.state == PJSIP_INV_STATE_CONFIRMED) {
+        if (!effective_call_has_video(shim, &ci)) {
+            stop_local_preview(shim);
+            shim->camera_enabled = 0;
+        }
         emit_call_state_once(shim, &ci, VOXA_CALL_CONFIRMED);
     }
 }
@@ -1184,7 +1192,7 @@ int voxa_shim_dial(
 
     target = pj_str((char *)target_uri);
     shim->mic_muted = 0;
-    shim->camera_enabled = 1;
+    shim->camera_enabled = effective_video ? 1 : 0;
     shim->last_state_call_id = PJSUA_INVALID_ID;
     shim->last_state_phase = -1;
     shim->last_state_has_video = -1;
@@ -1231,15 +1239,23 @@ int voxa_shim_accept(
     size_t err_cap
 ) {
     pjsua_call_setting opt;
+    pjsua_call_info ci;
     pj_status_t status;
+    int offer_has_video = 0;
     int effective_video;
 
     if (shim == NULL || shim->active_call_id == PJSUA_INVALID_ID) {
         set_error(err_buf, err_cap, "no incoming call to accept");
         return -1;
     }
-    effective_video = (with_video && shim->video_enabled) ? 1 : 0;
-    if (effective_video && shim->camera_enabled) {
+    if (pjsua_call_get_info(shim->active_call_id, &ci) != PJ_SUCCESS) {
+        set_error(err_buf, err_cap, "unable to inspect incoming call");
+        return -1;
+    }
+    offer_has_video = ci.rem_vid_cnt > 0 ? 1 : 0;
+    effective_video = (with_video && shim->video_enabled && offer_has_video) ? 1 : 0;
+    shim->camera_enabled = effective_video ? 1 : 0;
+    if (effective_video) {
         if (ensure_local_preview(shim) != PJ_SUCCESS) {
             PJ_LOG(2, ("voxa-pjsip", "Unable to start local preview for call %d",
                        shim->active_call_id));
