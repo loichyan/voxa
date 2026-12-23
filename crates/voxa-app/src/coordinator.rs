@@ -58,7 +58,7 @@ impl Coordinator {
                 send_view(
                     &view_tx,
                     UiViewUpdate::ShowOnboarding {
-                        initial: Config::default(),
+                        initial: voxa_core::config::onboarding_default_config(),
                         error: None,
                     },
                 );
@@ -565,7 +565,7 @@ mod tests {
         assert_eq!(
             view_rx.try_recv().unwrap(),
             UiViewUpdate::ShowOnboarding {
-                initial: Config::default(),
+                initial: voxa_core::config::onboarding_default_config(),
                 error: None,
             }
         );

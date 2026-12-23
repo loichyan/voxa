@@ -104,6 +104,10 @@ fn invalid_configuration_values_return_validation() {
             ..Config::default()
         },
         Config {
+            display_name: "Alice\r\nBad".to_string(),
+            ..Config::default()
+        },
+        Config {
             bind_port: 0,
             ..Config::default()
         },

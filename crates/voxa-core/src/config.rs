@@ -73,6 +73,31 @@ pub fn default_config_path() -> Result<PathBuf, ConfigError> {
     ))
 }
 
+pub fn default_display_name() -> String {
+    #[cfg(target_os = "windows")]
+    let vars = ["USERNAME", "USER"];
+    #[cfg(not(target_os = "windows"))]
+    let vars = ["USER", "LOGNAME"];
+
+    for var in vars {
+        if let Ok(value) = env::var(var) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() && !trimmed.chars().any(char::is_control) {
+                return trimmed.to_string();
+            }
+        }
+    }
+
+    "voxa-user".to_string()
+}
+
+pub fn onboarding_default_config() -> Config {
+    Config {
+        display_name: default_display_name(),
+        ..Config::default()
+    }
+}
+
 pub fn resolve_config_path(cli_override: Option<&Path>) -> Result<PathBuf, ConfigError> {
     match cli_override {
         Some(path) => Ok(path.to_path_buf()),
@@ -84,6 +109,11 @@ pub fn validate_config(cfg: &Config) -> Result<(), ConfigError> {
     if cfg.display_name.trim().is_empty() {
         return Err(ConfigError::Validation(
             "display_name must not be empty".to_string(),
+        ));
+    }
+    if cfg.display_name.chars().any(char::is_control) {
+        return Err(ConfigError::Validation(
+            "display_name must not contain control characters".to_string(),
         ));
     }
     if cfg.bind_port == 0 {
