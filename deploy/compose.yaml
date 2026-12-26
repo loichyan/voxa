@@ -1,11 +1,9 @@
 services:
   asterisk:
     image: docker.io/andrius/asterisk:latest
-    ports:
-      - "5060:5060/udp"
-      - "10000-10020:10000-10020/udp"
+    network_mode: host
     volumes:
-      - ./asterisk/pjsip.conf:/etc/asterisk/pjsip.conf:Z
-      - ./asterisk/extensions.conf:/etc/asterisk/extensions.conf:Z
-      - ./asterisk/rtp.conf:/etc/asterisk/rtp.conf:Z
+      - ./asterisk/pjsip.conf:/etc/asterisk/pjsip.conf:ro,Z
+      - ./asterisk/extensions.conf:/etc/asterisk/extensions.conf:ro,Z
+      - ./asterisk/rtp.conf:/etc/asterisk/rtp.conf:ro,Z
     restart: unless-stopped
