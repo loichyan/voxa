@@ -12,7 +12,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   PJPROJECT_TAG: "2.18"
-  CMAKE_VERSION: "3.31.6"
 
 jobs:
   linux-x86_64:
@@ -38,7 +37,6 @@ jobs:
             binutils \
             build-essential \
             ca-certificates \
-            cmake \
             curl \
             file \
             git \
@@ -63,8 +61,6 @@ jobs:
             libxrandr-dev \
             uuid-dev \
             zlib1g-dev
-          curl -fsSL "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" \
-            | sudo tar -xz -C /usr/local --strip-components=1
 
       - name: Restore PJSIP 2.18 cache
         id: cache-pjsip
