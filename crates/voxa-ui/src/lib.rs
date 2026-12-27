@@ -1,4 +1,5 @@
 mod runtime;
+mod video_gpu;
 mod viewmodel;
 
 use std::sync::Arc;

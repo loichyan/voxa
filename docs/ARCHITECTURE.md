@@ -15,15 +15,15 @@ voxa-core  (contracts, FrameSlot, config, URI normalization, SessionStore)
 
 ## Thread Model
 
-1. **Main Thread (`voxa-ui`)**: Runs the Slint event loop. Receives `UiViewUpdate` via `slint::invoke_from_event_loop` and pulls `FrameSlot::read_rgb8_if_newer` on coalesced wakeups.
+1. **Main Thread (`voxa-ui`)**: Runs the Slint event loop. Prefers `renderer-femtovg-wgpu` (`unstable-wgpu-30` -> Vulkan / Metal / DX12) unless `SLINT_BACKEND` is explicitly set, falling back to OpenGL / Software when unavailable. Under WGPU, `RenderingState::RenderingSetup` initializes `GpuVideoPipeline` and coalesced `invoke_from_event_loop` wakeups (outside `draw_contents()`) pull packed `Arc<I420Frame>` values via `FrameSlot::read_i420_if_newer` and execute a WGSL I420->RGBA pass (with horizontal mirroring for local preview) into ping-ponged `Rgba8Unorm` textures wrapped via `Image::try_from`. On fallback renderers, the same wakeup pulls `FrameSlot::read_rgb8_if_newer` and mirrors local previews on CPU.
 2. **Coordinator Thread (`voxa-app`)**: Bridges `UiIntent` and `SipEvent` through `SessionStore`, owns config persistence, and manages `Box<dyn SipBackend>` restart ordering.
 3. **SipActor Thread (`voxa-sip`)**: Single pinned OS thread owning all `voxa_shim_*` calls and polling `voxa_shim_poll`.
 4. **PJSIP Internal Threads (C)**: Run SIP transport, audio/video clocks, and callbacks (`on_event`, `on_frame`).
 
 ## Critical Invariants
 
-- **CPU planar I420 video pipeline**: `PJMEDIA` (`pjmedia_frame.buf`) delivers CPU-accessible planar I420 frames rather than GPU handles (`CVPixelBuffer` / `dma-buf` / DXGI). Custom `pjmedia_vid_dev_factory::put_frame` copies Y/U/V planes into `FrameSlot` before returning.
-- **Latest-frame overwrite, zero backlog**: `FrameSlot` holds at most one unread I420 frame and increments an `AtomicU64` sequence on each write or clear. Overwritten frames skip `yuv` SIMD I420->RGB8 conversion entirely, preventing unbounded latency when UI rendering lags. Wake callbacks run outside the internal mutex.
+- **CPU planar I420 video pipeline**: `PJMEDIA` (`pjmedia_frame.buf`) delivers CPU-accessible planar I420 frames rather than GPU handles (`CVPixelBuffer` / `dma-buf` / DXGI). Custom `pjmedia_vid_dev_factory::put_frame` copies Y/U/V planes into `FrameSlot` before returning. On WGPU backends, Y/U/V planes upload directly as `R8Unorm` textures and convert to `Rgba8Unorm` on the GPU via WGSL; codec hardware acceleration is enabled via Apple VideoToolbox H.264 on macOS (`PJMEDIA_WITH_VID_TOOLBOX_CODEC=ON`), while Linux and Windows use OpenH264/VP8.
+- **Latest-frame overwrite, zero backlog**: `FrameSlot` holds at most one unread `Arc<I420Frame>` and increments an `AtomicU64` sequence on each write or clear. Overwritten frames skip both GPU shader conversion and `yuv` SIMD I420->RGB8 conversion, preventing unbounded latency when UI rendering lags. Wake callbacks run outside the internal mutex.
 - **PJSIP thread registration**: `pjsua` asserts `pj_thread_is_registered()`. Every `voxa_shim_*` function runs exclusively on the pinned `SipActor` thread. Callbacks invoked from PJSIP threads must be non-blocking and must never call back into `voxa_shim_*` synchronously.
 - **Process-global `pjsua` singleton**: `pjsua_var` is a C static global; at most one `PjsipEngine` may exist per OS process. Reconfiguration must complete `voxa_shim_shutdown` (and join `SipActor`) before calling `voxa_shim_init` again. Multi-peer integration tests in `voxa-sip` must spawn separate OS child processes.
 - **1v1 busy limit**: `max_calls` is configured above 1 (e.g., 4) only so PJSIP can accept incoming `INVITE`s while busy and reply `486 Busy Here` immediately without overwriting the active call or `remote_video` `FrameSlot`.
@@ -33,6 +33,6 @@ voxa-core  (contracts, FrameSlot, config, URI normalization, SessionStore)
 
 - **v1 exclusions**: Desktop screen sharing, TURN relay servers, and cross-restart persistence of call logs or chat history (only `config.toml` persists, written atomically with mode `0600`).
 - **Future work**:
-  - Multi-party audio/video mixing (SFU/MCU or Client Mesh, dynamic `FrameSlot` map, optional `unstable-wgpu-*` WGSL YUV shader pass).
+  - Multi-party audio/video mixing (SFU/MCU or Client Mesh, dynamic `FrameSlot` map).
   - Rich chat attachments (image/file transfer over out-of-band HTTP or MSRP).
   - Call recording and encrypted transport/media (SRTP and SIPS TLS).

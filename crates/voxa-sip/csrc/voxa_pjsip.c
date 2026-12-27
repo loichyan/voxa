@@ -1235,20 +1235,32 @@ int voxa_shim_init(
         }
     }
 
-    /* Codec priorities: Opus for audio, OpenH264/VP8 for video. */
+    /* Codec priorities: Opus for audio, H264 (VideoToolbox/OpenH264) before VP8 for video. */
     {
         pj_str_t opus = pj_str("opus/48000/2");
         pj_str_t pcmu = pj_str("PCMU/8000/1");
         pj_str_t pcma = pj_str("PCMA/8000/1");
         pj_str_t vp8 = pj_str("VP8");
         pj_str_t h264 = pj_str("H264");
+        pjsua_codec_info vid_codecs[16];
+        unsigned vid_codec_cnt = 16;
+        unsigned idx;
 
         pjsua_codec_set_priority(&pcmu, PJMEDIA_CODEC_PRIO_NORMAL);
         pjsua_codec_set_priority(&pcma, PJMEDIA_CODEC_PRIO_NORMAL);
         pjsua_codec_set_priority(&opus, PJMEDIA_CODEC_PRIO_HIGHEST);
 
-        pjsua_vid_codec_set_priority(&vp8, PJMEDIA_CODEC_PRIO_HIGHEST);
+        pjsua_vid_codec_set_priority(&vp8, PJMEDIA_CODEC_PRIO_HIGHEST - 1);
         pjsua_vid_codec_set_priority(&h264, PJMEDIA_CODEC_PRIO_HIGHEST);
+
+        if (pjsua_vid_enum_codecs(vid_codecs, &vid_codec_cnt) == PJ_SUCCESS) {
+            for (idx = 0; idx < vid_codec_cnt; ++idx) {
+                PJ_LOG(3, ("voxa_pjsip", "video codec: %.*s (prio=%u)",
+                           (int)vid_codecs[idx].codec_id.slen,
+                           vid_codecs[idx].codec_id.ptr,
+                           (unsigned)vid_codecs[idx].priority));
+            }
+        }
     }
 
     pjsua_transport_config_default(&tp_cfg);

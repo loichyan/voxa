@@ -49,6 +49,9 @@ export global SessionState {
     in-out property <string> selected-peer-subtitle;
     in-out property <[ChatMessageView]> messages;
     in-out property <string> chat-input;
+    in-out property <string> gpu-backend-label: "检测中...";
+    in-out property <string> gpu-backend-detail: "";
+    in-out property <bool> gpu-accelerated: false;
 
     callback select-peer(uri: string);
     callback dial-audio();

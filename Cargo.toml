@@ -23,7 +23,7 @@ crossbeam-channel = "0.5"
 libc = "0.2"
 pkg-config = "0.3"
 serde = { version = "1", features = ["derive"] }
-slint = "1.19.1"
+slint = { version = "1.19.1", features = ["renderer-femtovg-wgpu", "unstable-wgpu-30"] }
 slint-build = "1.19.1"
 tempfile = "3"
 thiserror = "2"

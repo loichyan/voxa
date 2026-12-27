@@ -168,7 +168,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/pjproject-2.18
-          key: macos-arm64-pjproject-${{ env.PJPROJECT_TAG }}-v1
+          key: macos-arm64-pjproject-${{ env.PJPROJECT_TAG }}-v2
 
       - name: Build PJSIP 2.18
         if: steps.cache-pjsip.outputs.cache-hit != 'true'
@@ -189,7 +189,7 @@ jobs:
             -DPJMEDIA_WITH_OPEN_H264_CODEC=ON \
             -DPJMEDIA_WITH_VPX_CODEC=ON \
             -DPJMEDIA_WITH_OPUS_CODEC=ON \
-            -DPJMEDIA_WITH_VID_TOOLBOX_CODEC=OFF \
+            -DPJMEDIA_WITH_VID_TOOLBOX_CODEC=ON \
             -DPJMEDIA_WITH_AUDIODEV_COREAUDIO=ON \
             -DPJMEDIA_WITH_VIDEODEV_DARWIN=ON \
             -DPJMEDIA_WITH_VIDEODEV_METAL=OFF \

@@ -12,16 +12,17 @@ pub struct RgbFrame {
     pub pixels: Vec<u8>,
 }
 
-struct I420Frame {
-    width: u32,
-    height: u32,
-    y: Vec<u8>,
-    u: Vec<u8>,
-    v: Vec<u8>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct I420Frame {
+    pub width: u32,
+    pub height: u32,
+    pub y: Vec<u8>,
+    pub u: Vec<u8>,
+    pub v: Vec<u8>,
 }
 
 struct FrameSlotState {
-    frame: Option<I420Frame>,
+    frame: Option<Arc<I420Frame>>,
     on_frame: Option<WakeCallback>,
 }
 
@@ -89,13 +90,13 @@ impl FrameSlot {
 
         let (new_seq, wake) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.frame = Some(I420Frame {
+            guard.frame = Some(Arc::new(I420Frame {
                 width,
                 height,
                 y: y_packed,
                 u: u_packed,
                 v: v_packed,
-            });
+            }));
             let new_seq = self.seq.fetch_add(1, Ordering::AcqRel) + 1;
             (new_seq, guard.on_frame.clone())
         };
@@ -108,16 +109,22 @@ impl FrameSlot {
     }
 
     /// Returns `None` when no update occurred since `last_seq`,
-    /// `Some((seq, None))` when cleared, or `Some((seq, Some(frame)))` for a new frame.
-    pub fn read_rgb8_if_newer(&self, last_seq: u64) -> Option<(u64, Option<RgbFrame>)> {
+    /// `Some((seq, None))` when cleared, or `Some((seq, Some(frame)))` for a new packed I420 frame.
+    pub fn read_i420_if_newer(&self, last_seq: u64) -> Option<(u64, Option<Arc<I420Frame>>)> {
         let current = self.seq.load(Ordering::Acquire);
         if current == last_seq {
             return None;
         }
-
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let seq = self.seq.load(Ordering::Acquire);
-        let Some(ref src) = guard.frame else {
+        Some((seq, guard.frame.clone()))
+    }
+
+    /// Returns `None` when no update occurred since `last_seq`,
+    /// `Some((seq, None))` when cleared, or `Some((seq, Some(frame)))` for a new frame.
+    pub fn read_rgb8_if_newer(&self, last_seq: u64) -> Option<(u64, Option<RgbFrame>)> {
+        let (seq, maybe_frame) = self.read_i420_if_newer(last_seq)?;
+        let Some(src) = maybe_frame else {
             return Some((seq, None));
         };
 
@@ -251,6 +258,29 @@ mod tests {
         let (cleared_seq, cleared_frame) = slot.read_rgb8_if_newer(seq).unwrap();
         assert!(cleared_seq > seq);
         assert!(cleared_frame.is_none());
+    }
+
+    #[test]
+    fn read_i420_if_newer_returns_latest_frame_and_clear() {
+        let slot = FrameSlot::new();
+        let u = [128u8; 2 * 2];
+        let v = [128u8; 2 * 2];
+
+        let seq1 = slot.push_i420(4, 4, &[16u8; 16], &u, &v, 4, 2, 2).unwrap();
+        let seq2 = slot.push_i420(4, 4, &[235u8; 16], &u, &v, 4, 2, 2).unwrap();
+        assert!(seq2 > seq1);
+
+        let (read_seq, frame) = slot.read_i420_if_newer(0).expect("new i420 frame expected");
+        assert_eq!(read_seq, seq2);
+        let i420 = frame.expect("i420 frame expected");
+        assert_eq!((i420.width, i420.height), (4, 4));
+        assert!(i420.y.iter().all(|&b| b == 235));
+        assert!(slot.read_i420_if_newer(read_seq).is_none());
+
+        slot.clear();
+        let (cleared_seq, cleared) = slot.read_i420_if_newer(read_seq).unwrap();
+        assert!(cleared_seq > read_seq);
+        assert!(cleared.is_none());
     }
 
     #[test]

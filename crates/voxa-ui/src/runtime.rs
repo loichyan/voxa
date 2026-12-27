@@ -4,12 +4,19 @@ use std::thread;
 use std::time::Duration;
 
 use crossbeam_channel::{RecvTimeoutError, Sender, TryRecvError};
-use slint::{ComponentHandle, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel, Weak};
+use slint::{
+    ComponentHandle, GraphicsAPI, Image, ModelRc, RenderingState, Rgb8Pixel, SharedPixelBuffer,
+    VecModel, Weak,
+};
 use voxa_core::contracts::{
     AccountConfig, Config, MediaConfig, NatConfig, SessionSnapshot, UiIntent, UiViewUpdate,
 };
 use voxa_core::frame::FrameSlot;
 
+use crate::video_gpu::{
+    GpuBackendInfo, GpuVideoPipeline, VideoTarget, format_fallback_backend_info,
+    mirror_rgb8_in_place,
+};
 use crate::viewmodel::{
     CallViewState, call_display, messages_for_selected_peer, parse_port, peer_label, peer_rows,
     registration_display,
@@ -17,6 +24,34 @@ use crate::viewmodel::{
 use crate::{AppWindow, CallState, ConfigState, SessionState, UiChannels};
 
 const STATE_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+#[derive(Clone)]
+struct VideoUiContext {
+    local_video: Arc<FrameSlot>,
+    remote_video: Arc<FrameSlot>,
+    local_seq: Arc<AtomicU64>,
+    remote_seq: Arc<AtomicU64>,
+    gpu_pipeline: Arc<Mutex<Option<GpuVideoPipeline>>>,
+}
+
+impl VideoUiContext {
+    fn new(local_video: Arc<FrameSlot>, remote_video: Arc<FrameSlot>) -> Self {
+        Self {
+            local_video,
+            remote_video,
+            local_seq: Arc::new(AtomicU64::new(0)),
+            remote_seq: Arc::new(AtomicU64::new(0)),
+            gpu_pipeline: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn slot_and_seq(&self, target: VideoTarget) -> (&Arc<FrameSlot>, &Arc<AtomicU64>, &'static str) {
+        match target {
+            VideoTarget::Local => (&self.local_video, &self.local_seq, "local"),
+            VideoTarget::Remote => (&self.remote_video, &self.remote_seq, "remote"),
+        }
+    }
+}
 
 pub(crate) fn run(channels: UiChannels) -> Result<(), String> {
     let UiChannels {
@@ -26,28 +61,24 @@ pub(crate) fn run(channels: UiChannels) -> Result<(), String> {
         remote_video,
     } = channels;
 
+    select_graphics_backend();
+
     let window =
         AppWindow::new().map_err(|error| format!("failed to create UI window: {error}"))?;
     let latest_config = Arc::new(Mutex::new(None::<Config>));
     let submitting_config = Arc::new(AtomicBool::new(false));
+    let video = VideoUiContext::new(local_video, remote_video);
 
     wire_callbacks(&window, &intent_tx, &latest_config, &submitting_config);
     wire_close_request(&window, &intent_tx);
+    register_video_renderer(&window, video.clone());
 
     window
         .show()
         .map_err(|error| format!("failed to show UI window: {error}"))?;
 
-    wire_video_slot(
-        Arc::clone(&local_video),
-        window.as_weak(),
-        VideoTarget::Local,
-    );
-    wire_video_slot(
-        Arc::clone(&remote_video),
-        window.as_weak(),
-        VideoTarget::Remote,
-    );
+    wire_video_slot(window.as_weak(), video.clone(), VideoTarget::Local);
+    wire_video_slot(window.as_weak(), video.clone(), VideoTarget::Remote);
 
     let (stop_tx, stop_rx) = crossbeam_channel::bounded::<()>(1);
     let listener = match spawn_state_listener(
@@ -55,12 +86,14 @@ pub(crate) fn run(channels: UiChannels) -> Result<(), String> {
         window.as_weak(),
         Arc::clone(&latest_config),
         Arc::clone(&submitting_config),
+        video.clone(),
         stop_rx,
     ) {
         Ok(listener) => listener,
         Err(error) => {
-            local_video.clear_on_frame();
-            remote_video.clear_on_frame();
+            video.local_video.clear_on_frame();
+            video.remote_video.clear_on_frame();
+            *video.gpu_pipeline.lock().unwrap_or_else(|e| e.into_inner()) = None;
             let _ = window.hide();
             return Err(format!("failed to start UI state listener: {error}"));
         }
@@ -72,8 +105,9 @@ pub(crate) fn run(channels: UiChannels) -> Result<(), String> {
     let _ = stop_tx.send(());
     let _ = listener.join();
     let _ = window.hide();
-    local_video.clear_on_frame();
-    remote_video.clear_on_frame();
+    video.local_video.clear_on_frame();
+    video.remote_video.clear_on_frame();
+    *video.gpu_pipeline.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
     run_result
 }
@@ -83,6 +117,7 @@ fn spawn_state_listener(
     window: Weak<AppWindow>,
     latest_config: Arc<Mutex<Option<Config>>>,
     submitting_config: Arc<AtomicBool>,
+    video: VideoUiContext,
     stop_rx: crossbeam_channel::Receiver<()>,
 ) -> std::io::Result<thread::JoinHandle<()>> {
     thread::Builder::new()
@@ -95,7 +130,13 @@ fn spawn_state_listener(
                 }
                 match state_rx.recv_timeout(STATE_POLL_INTERVAL) {
                     Ok(update) => {
-                        if !handle_update(update, &window, &latest_config, &submitting_config) {
+                        if !handle_update(
+                            update,
+                            &window,
+                            &latest_config,
+                            &submitting_config,
+                            &video,
+                        ) {
                             break;
                         }
                     }
@@ -114,6 +155,7 @@ fn handle_update(
     window: &Weak<AppWindow>,
     latest_config: &Arc<Mutex<Option<Config>>>,
     submitting_config: &Arc<AtomicBool>,
+    video: &VideoUiContext,
 ) -> bool {
     match update {
         UiViewUpdate::ShowOnboarding { initial, error } => {
@@ -131,9 +173,10 @@ fn handle_update(
         UiViewUpdate::SyncSession(snapshot) => {
             let close_settings = submitting_config.swap(false, Ordering::AcqRel);
             set_latest_config(latest_config, snapshot.config.clone());
+            let video = video.clone();
             let _ = window.upgrade_in_event_loop(move |window| {
                 let cfg_state = window.global::<ConfigState>();
-                apply_session(&window, &snapshot);
+                apply_session(&window, &snapshot, &video);
                 cfg_state.set_show_onboarding(false);
                 if close_settings {
                     cfg_state.set_settings_open(false);
@@ -421,7 +464,7 @@ fn fill_form(cfg_state: &ConfigState<'_>, config: &Config) {
     cfg_state.set_stun_server(config.nat.stun_server.clone().unwrap_or_default().into());
 }
 
-fn apply_session(window: &AppWindow, snapshot: &SessionSnapshot) {
+fn apply_session(window: &AppWindow, snapshot: &SessionSnapshot, video: &VideoUiContext) {
     let session = window.global::<SessionState>();
     let call_state = window.global::<CallState>();
 
@@ -467,52 +510,211 @@ fn apply_session(window: &AppWindow, snapshot: &SessionSnapshot) {
         call_state.set_local_video_image(Image::default());
         call_state.set_remote_video_ready(false);
         call_state.set_local_video_ready(false);
+        video.local_seq.store(0, Ordering::Release);
+        video.remote_seq.store(0, Ordering::Release);
+    } else {
+        if !call_state.get_local_video_ready() && video.local_video.latest_seq() > 0 {
+            video.local_seq.store(0, Ordering::Release);
+            refresh_video_slot(window, video, VideoTarget::Local);
+        }
+        if !call_state.get_remote_video_ready() && video.remote_video.latest_seq() > 0 {
+            video.remote_seq.store(0, Ordering::Release);
+            refresh_video_slot(window, video, VideoTarget::Remote);
+        }
     }
 }
 
-#[derive(Clone, Copy)]
-enum VideoTarget {
-    Local,
-    Remote,
+fn select_graphics_backend() {
+    if std::env::var_os("SLINT_BACKEND").is_some_and(|value| !value.is_empty()) {
+        return;
+    }
+
+    if let Err(err) = slint::BackendSelector::new()
+        .require_wgpu_30(slint::wgpu_30::WGPUConfiguration::default())
+        .select()
+    {
+        tracing::warn!(
+            error = %err,
+            "WGPU backend unavailable; falling back to default Slint renderer"
+        );
+    }
 }
 
-fn wire_video_slot(slot: Arc<FrameSlot>, window: Weak<AppWindow>, target: VideoTarget) {
-    let pending = Arc::new(AtomicBool::new(false));
-    let last_seq = Arc::new(AtomicU64::new(0));
+fn register_video_renderer(window: &AppWindow, video: VideoUiContext) {
+    let weak = window.as_weak();
+    let notifier_video = video.clone();
+    let notifier_result = window.window().set_rendering_notifier(move |state, api| {
+        match state {
+            RenderingState::RenderingSetup => match api {
+                GraphicsAPI::WGPU30 { device, queue, .. } => {
+                    let pipeline = GpuVideoPipeline::new(device.clone(), queue.clone());
+                    let info = pipeline.info().clone();
+                    *notifier_video
+                        .gpu_pipeline
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(pipeline);
+                    tracing::info!(
+                        backend = %info.label,
+                        detail = %info.detail,
+                        "GPU video pipeline active"
+                    );
+                    if let Some(window) = weak.upgrade() {
+                        apply_gpu_backend_info(&window, &info);
+                    }
+                    let catchup_weak = weak.clone();
+                    let catchup_video = notifier_video.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(window) = catchup_weak.upgrade() else {
+                            return;
+                        };
+                        refresh_video_slot(&window, &catchup_video, VideoTarget::Local);
+                        refresh_video_slot(&window, &catchup_video, VideoTarget::Remote);
+                    });
+                }
+                GraphicsAPI::NativeOpenGL { .. } => {
+                    *notifier_video
+                        .gpu_pipeline
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = None;
+                    if let Some(window) = weak.upgrade() {
+                        apply_gpu_backend_info(&window, &format_fallback_backend_info("OpenGL"));
+                    }
+                }
+                _ => {
+                    *notifier_video
+                        .gpu_pipeline
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = None;
+                    if let Some(window) = weak.upgrade() {
+                        apply_gpu_backend_info(&window, &format_fallback_backend_info("Software"));
+                    }
+                }
+            },
+            RenderingState::RenderingTeardown => {
+                *notifier_video
+                    .gpu_pipeline
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+            }
+            _ => {}
+        }
+    });
 
-    let slot_cb = Arc::clone(&slot);
+    if let Err(err) = notifier_result {
+        tracing::info!(
+            error = %err,
+            "rendering notifier unavailable; using CPU I420 video path"
+        );
+        apply_gpu_backend_info(window, &format_fallback_backend_info("Software"));
+    }
+}
+
+fn refresh_video_slot(window: &AppWindow, video: &VideoUiContext, target: VideoTarget) {
+    let (slot, last_seq, target_name) = video.slot_and_seq(target);
+    let prev_seq = last_seq.load(Ordering::Acquire);
+
+    let gpu_outcome = {
+        let mut guard = video.gpu_pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pipe) = guard.as_mut() {
+            let outcome = match slot.read_i420_if_newer(prev_seq) {
+                Some((new_seq, Some(frame))) => {
+                    last_seq.store(new_seq, Ordering::Release);
+                    match pipe.render_frame(target, &frame) {
+                        Ok(image) => {
+                            if prev_seq == 0 {
+                                tracing::info!(
+                                    target = target_name,
+                                    width = frame.width,
+                                    height = frame.height,
+                                    backend = %pipe.info().label,
+                                    "first GPU video frame rendered"
+                                );
+                            }
+                            Some(Some(image))
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                target = target_name,
+                                error = %err,
+                                "failed to render GPU video frame"
+                            );
+                            None
+                        }
+                    }
+                }
+                Some((new_seq, None)) => {
+                    last_seq.store(new_seq, Ordering::Release);
+                    pipe.clear(target);
+                    Some(None)
+                }
+                None => None,
+            };
+            Some(outcome)
+        } else {
+            None
+        }
+    };
+
+    if let Some(outcome) = gpu_outcome {
+        if let Some(maybe_image) = outcome {
+            apply_video_frame(window, target, maybe_image);
+        }
+        return;
+    }
+
+    match slot.read_rgb8_if_newer(prev_seq) {
+        Some((new_seq, Some(mut rgb))) => {
+            last_seq.store(new_seq, Ordering::Release);
+            if target == VideoTarget::Local {
+                mirror_rgb8_in_place(&mut rgb.pixels, rgb.width, rgb.height);
+            }
+            if prev_seq == 0 {
+                tracing::info!(
+                    target = target_name,
+                    width = rgb.width,
+                    height = rgb.height,
+                    "first CPU video frame rendered"
+                );
+            }
+            let buffer =
+                SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&rgb.pixels, rgb.width, rgb.height);
+            apply_video_frame(window, target, Some(Image::from_rgb8(buffer)));
+        }
+        Some((new_seq, None)) => {
+            last_seq.store(new_seq, Ordering::Release);
+            apply_video_frame(window, target, None);
+        }
+        None => {}
+    }
+}
+
+fn apply_gpu_backend_info(window: &AppWindow, info: &GpuBackendInfo) {
+    let session = window.global::<SessionState>();
+    session.set_gpu_backend_label(info.label.clone().into());
+    session.set_gpu_backend_detail(info.detail.clone().into());
+    session.set_gpu_accelerated(info.accelerated);
+}
+
+fn wire_video_slot(window: Weak<AppWindow>, video: VideoUiContext, target: VideoTarget) {
+    let pending = Arc::new(AtomicBool::new(false));
+    let (slot, _, _) = video.slot_and_seq(target);
+    let slot = Arc::clone(slot);
+
     let pending_cb = Arc::clone(&pending);
-    let last_seq_cb = Arc::clone(&last_seq);
-    let window_cb = window.clone();
+    let video_cb = video.clone();
+    let window_cb = window;
 
     slot.set_on_frame(move || {
         if !pending_cb.swap(true, Ordering::AcqRel) {
-            let slot = Arc::clone(&slot_cb);
             let pending = Arc::clone(&pending_cb);
-            let last_seq = Arc::clone(&last_seq_cb);
+            let video = video_cb.clone();
             let window = window_cb.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 pending.store(false, Ordering::Release);
                 let Some(window) = window.upgrade() else {
                     return;
                 };
-                let seq = last_seq.load(Ordering::Acquire);
-                match slot.read_rgb8_if_newer(seq) {
-                    Some((new_seq, Some(rgb))) => {
-                        last_seq.store(new_seq, Ordering::Release);
-                        let buffer = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
-                            &rgb.pixels,
-                            rgb.width,
-                            rgb.height,
-                        );
-                        apply_video_frame(&window, target, Some(Image::from_rgb8(buffer)));
-                    }
-                    Some((new_seq, None)) => {
-                        last_seq.store(new_seq, Ordering::Release);
-                        apply_video_frame(&window, target, None);
-                    }
-                    None => {}
-                }
+                refresh_video_slot(&window, &video, target);
             });
         }
     });

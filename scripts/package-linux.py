@@ -30,6 +30,7 @@ EXCLUDE_PREFIXES = (
     "libX11.so.",
     "libwayland-",
     "libxkbcommon.so.",
+    "libvulkan.so.",
 )
 
 REQUIRED_PREFIXES = (

@@ -86,6 +86,7 @@
           libXi
           libXrandr
           libxkbcommon
+          vulkan-loader
           wayland
         ];
 
@@ -117,6 +118,15 @@
             openssl
             pkg-config
           ]);
+
+          shellHook = ''
+            if [ -z "''${VK_DRIVER_FILES:-}" ] && [ -d /run/opengl-driver/share/vulkan/icd.d ]; then
+              vk_icds=$(find /run/opengl-driver/share/vulkan/icd.d -maxdepth 1 -name '*.json' | paste -sd:)
+              if [ -n "$vk_icds" ]; then
+                export VK_DRIVER_FILES="$vk_icds"
+              fi
+            fi
+          '';
         };
       }
     );

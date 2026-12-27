@@ -108,6 +108,40 @@ export component CallStage inherits Rectangle {
                 vertical-alignment: center;
             }
             Rectangle { horizontal-stretch: 1; }
+            if CallState.has-video && SessionState.gpu-backend-label != "" : VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+
+                Rectangle {
+                    height: 24px;
+                    width: gpu-badge-layout.preferred-width;
+                    border-radius: Theme.r-sm;
+                    background: Theme.raised;
+                    border-width: 1px;
+                    border-color: Theme.line;
+
+                    gpu-badge-layout := HorizontalLayout {
+                        padding-left: Theme.s2;
+                        padding-right: Theme.s2;
+                        spacing: 6px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: SessionState.gpu-accelerated ? Theme.success : Theme.ink-3;
+                            }
+                        }
+                        Text {
+                            text: SessionState.gpu-backend-label;
+                            color: Theme.ink-2;
+                            font-size: Theme.fs-meta;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
             Text {
                 text: CallState.has-video ? "视频通话" : "语音通话";
                 color: Theme.ink-3;

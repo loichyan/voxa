@@ -1,4 +1,4 @@
-import { ConfigState } from "state.slint";
+import { ConfigState, SessionState } from "state.slint";
 import { Theme } from "theme.slint";
 import { FormField, LabeledSwitch, SectionLabel, SoftButton } from "widgets.slint";
 
@@ -201,6 +201,49 @@ export component ConfigForm inherits Rectangle {
                 hint: "stun_server";
                 placeholder: "stun.l.google.com:19302";
                 value <=> ConfigState.stun-server;
+            }
+            if SessionState.gpu-backend-detail != "" : Rectangle {
+                background: Theme.raised;
+                border-radius: Theme.r-md;
+                preferred-height: gpu-row.preferred-height;
+
+                gpu-row := HorizontalLayout {
+                    padding-top: Theme.s2;
+                    padding-bottom: Theme.s2;
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s3;
+                    spacing: Theme.s3;
+
+                    Text {
+                        text: "图形与视频加速";
+                        color: Theme.ink-2;
+                        font-size: Theme.fs-label;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        alignment: end;
+                        spacing: 6px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: SessionState.gpu-accelerated ? Theme.success : Theme.ink-3;
+                            }
+                        }
+                        Text {
+                            text: SessionState.gpu-backend-detail;
+                            color: Theme.ink;
+                            font-size: Theme.fs-label;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
             }
         }
 
