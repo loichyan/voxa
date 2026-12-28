@@ -1,8 +1,8 @@
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::ptr;
 use std::slice;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError, bounded, unbounded};
@@ -89,12 +89,68 @@ pub(crate) fn spawn_actor(
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct VideoGate {
+    local_active: bool,
+    remote_active: bool,
+}
+
 struct CallbackContext {
     event_tx: Sender<SipEvent>,
     local_video: Arc<FrameSlot>,
     remote_video: Arc<FrameSlot>,
+    video_enabled: bool,
+    incoming_offer_has_video: AtomicBool,
     mic_muted: AtomicBool,
     camera_enabled: AtomicBool,
+    video_gate: Mutex<VideoGate>,
+}
+
+impl CallbackContext {
+    fn snapshot_video_gate(&self) -> VideoGate {
+        *self.video_gate.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn apply_video_gate(&self, next: VideoGate) {
+        let mut gate = self.video_gate.lock().unwrap_or_else(|e| e.into_inner());
+        *gate = next;
+        if !next.local_active {
+            self.local_video.clear();
+        }
+        if !next.remote_active {
+            self.remote_video.clear();
+        }
+    }
+
+    fn set_local_video_active(&self, active: bool) {
+        let mut gate = self.video_gate.lock().unwrap_or_else(|e| e.into_inner());
+        gate.local_active = active;
+        if !active {
+            self.local_video.clear();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_frame_if_active(
+        &self,
+        slot_kind: c_int,
+        width: u32,
+        height: u32,
+        y: &[u8],
+        u: &[u8],
+        v: &[u8],
+        y_stride: usize,
+        u_stride: usize,
+        v_stride: usize,
+    ) {
+        let gate = self.video_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = match slot_kind {
+            ffi::VOXA_SLOT_LOCAL if gate.local_active => &self.local_video,
+            ffi::VOXA_SLOT_REMOTE if gate.remote_active => &self.remote_video,
+            _ => return,
+        };
+        let _ = slot.push_i420(width, height, y, u, v, y_stride, u_stride, v_stride);
+    }
 }
 
 struct PreparedConfig {
@@ -177,8 +233,11 @@ fn actor_thread(
         event_tx,
         local_video: Arc::clone(&local_video),
         remote_video: Arc::clone(&remote_video),
+        video_enabled: config.media.video_enabled,
+        incoming_offer_has_video: AtomicBool::new(false),
         mic_muted: AtomicBool::new(false),
         camera_enabled: AtomicBool::new(true),
+        video_gate: Mutex::new(VideoGate::default()),
     });
 
     let prepared = match PreparedConfig::from_config(&config) {
@@ -220,6 +279,7 @@ fn actor_thread(
 
     let local_uri = ffi::c_buf_to_string(&local_uri_buf);
     if init_tx.send(Ok(local_uri)).is_err() {
+        context.apply_video_gate(VideoGate::default());
         unsafe { ffi::voxa_shim_shutdown(shim) };
         local_video.clear();
         remote_video.clear();
@@ -249,6 +309,7 @@ fn actor_thread(
         unsafe { ffi::voxa_shim_poll(shim, 10) };
     }
 
+    context.apply_video_gate(VideoGate::default());
     // SAFETY: `shim` was returned by `voxa_shim_init` and is owned by this thread.
     unsafe { ffi::voxa_shim_shutdown(shim) };
     local_video.clear();
@@ -289,6 +350,16 @@ fn dispatch_command(shim: *mut ffi::VoxaShim, context: &CallbackContext, command
                     return;
                 }
             };
+            let effective_video = with_video && context.video_enabled;
+            let prev_gate = context.snapshot_video_gate();
+            let prev_mic = context.mic_muted.swap(false, Ordering::AcqRel);
+            let prev_cam = context
+                .camera_enabled
+                .swap(effective_video, Ordering::AcqRel);
+            context.apply_video_gate(VideoGate {
+                local_active: effective_video,
+                remote_active: effective_video,
+            });
             let ok = run_command(context, "dial", |err_buf, err_cap| {
                 // SAFETY: `shim` is valid on this thread; strings outlive the call.
                 unsafe {
@@ -301,16 +372,32 @@ fn dispatch_command(shim: *mut ffi::VoxaShim, context: &CallbackContext, command
                     )
                 }
             });
-            if ok {
-                context.mic_muted.store(false, Ordering::Release);
-                context.camera_enabled.store(with_video, Ordering::Release);
+            if !ok {
+                context.mic_muted.store(prev_mic, Ordering::Release);
+                context.camera_enabled.store(prev_cam, Ordering::Release);
+                context.apply_video_gate(prev_gate);
             }
         }
         SipCommand::AcceptIncoming { with_video } => {
-            run_command(context, "accept", |err_buf, err_cap| {
+            let effective_video = with_video
+                && context.video_enabled
+                && context.incoming_offer_has_video.load(Ordering::Acquire);
+            let prev_gate = context.snapshot_video_gate();
+            let prev_cam = context
+                .camera_enabled
+                .swap(effective_video, Ordering::AcqRel);
+            context.apply_video_gate(VideoGate {
+                local_active: effective_video,
+                remote_active: effective_video,
+            });
+            let ok = run_command(context, "accept", |err_buf, err_cap| {
                 // SAFETY: `shim` is valid on this thread.
                 unsafe { ffi::voxa_shim_accept(shim, c_int::from(with_video), err_buf, err_cap) }
             });
+            if !ok {
+                context.camera_enabled.store(prev_cam, Ordering::Release);
+                context.apply_video_gate(prev_gate);
+            }
         }
         SipCommand::HangupOrReject => {
             run_command(context, "hangup_or_reject", |err_buf, err_cap| {
@@ -328,14 +415,29 @@ fn dispatch_command(shim: *mut ffi::VoxaShim, context: &CallbackContext, command
             }
         }
         SipCommand::SetCameraEnabled(enabled) => {
-            let ok = run_command(context, "set_camera_enabled", |err_buf, err_cap| {
-                // SAFETY: `shim` is valid on this thread.
-                unsafe {
-                    ffi::voxa_shim_set_camera_enabled(shim, c_int::from(enabled), err_buf, err_cap)
+            if enabled {
+                let prev_gate = context.snapshot_video_gate();
+                if prev_gate.remote_active && context.video_enabled {
+                    context.set_local_video_active(true);
                 }
-            });
-            if ok {
-                context.camera_enabled.store(enabled, Ordering::Release);
+                let ok = run_command(context, "set_camera_enabled", |err_buf, err_cap| {
+                    // SAFETY: `shim` is valid on this thread.
+                    unsafe { ffi::voxa_shim_set_camera_enabled(shim, 1, err_buf, err_cap) }
+                });
+                if ok {
+                    context.camera_enabled.store(true, Ordering::Release);
+                } else {
+                    context.apply_video_gate(prev_gate);
+                }
+            } else {
+                let ok = run_command(context, "set_camera_enabled", |err_buf, err_cap| {
+                    // SAFETY: `shim` is valid on this thread.
+                    unsafe { ffi::voxa_shim_set_camera_enabled(shim, 0, err_buf, err_cap) }
+                });
+                if ok {
+                    context.camera_enabled.store(false, Ordering::Release);
+                    context.set_local_video_active(false);
+                }
             }
         }
         SipCommand::SendMessage {
@@ -447,18 +549,24 @@ unsafe extern "C" fn voxa_on_event(
             try_send_event(context, SipEvent::RegistrationChanged(state));
         }
         ffi::VOXA_EV_INCOMING_CALL => {
+            let offer_has_video = flag_a != 0;
+            context
+                .incoming_offer_has_video
+                .store(offer_has_video, Ordering::Release);
             context.mic_muted.store(false, Ordering::Release);
             context.camera_enabled.store(true, Ordering::Release);
+            context.apply_video_gate(VideoGate::default());
             try_send_event(
                 context,
                 SipEvent::IncomingCall {
                     peer_uri: peer,
-                    offer_has_video: flag_a != 0,
+                    offer_has_video,
                 },
             );
         }
         ffi::VOXA_EV_CALL_STATE => {
             let event = if code == ffi::VOXA_CALL_IDLE {
+                context.apply_video_gate(VideoGate::default());
                 SipEvent::CallStateChanged(None)
             } else {
                 let phase = match code {
@@ -474,9 +582,15 @@ unsafe extern "C" fn voxa_on_event(
                 };
                 let has_video = flag_a != 0;
                 if phase == CallPhase::Confirmed && !has_video {
-                    context.local_video.clear();
-                    context.remote_video.clear();
                     context.camera_enabled.store(false, Ordering::Release);
+                    context.apply_video_gate(VideoGate::default());
+                } else if has_video {
+                    let local_active =
+                        context.video_enabled && context.camera_enabled.load(Ordering::Acquire);
+                    context.apply_video_gate(VideoGate {
+                        local_active,
+                        remote_active: true,
+                    });
                 }
                 SipEvent::CallStateChanged(Some(ActiveCall {
                     peer_uri: peer,
@@ -490,10 +604,12 @@ unsafe extern "C" fn voxa_on_event(
             try_send_event(context, event);
         }
         ffi::VOXA_EV_CALL_ENDED => {
+            context
+                .incoming_offer_has_video
+                .store(false, Ordering::Release);
             context.mic_muted.store(false, Ordering::Release);
             context.camera_enabled.store(true, Ordering::Release);
-            context.local_video.clear();
-            context.remote_video.clear();
+            context.apply_video_gate(VideoGate::default());
             try_send_event(
                 context,
                 SipEvent::CallEnded {
@@ -558,11 +674,9 @@ unsafe extern "C" fn voxa_on_frame(
     }
     // SAFETY: `user_data` points to the actor thread's `CallbackContext`, which outlives the shim.
     let context = unsafe { &*(user_data as *const CallbackContext) };
-    let slot = match slot_kind {
-        ffi::VOXA_SLOT_LOCAL => &context.local_video,
-        ffi::VOXA_SLOT_REMOTE => &context.remote_video,
-        _ => return,
-    };
+    if !matches!(slot_kind, ffi::VOXA_SLOT_LOCAL | ffi::VOXA_SLOT_REMOTE) {
+        return;
+    }
 
     let w = width as usize;
     let h = height as usize;
@@ -590,7 +704,9 @@ unsafe extern "C" fn voxa_on_frame(
             slice::from_raw_parts(v_plane, v_len),
         )
     };
-    let _ = slot.push_i420(width, height, y, u, v, y_stride, u_stride, v_stride);
+    context.push_frame_if_active(
+        slot_kind, width, height, y, u, v, y_stride, u_stride, v_stride,
+    );
 }
 
 fn plane_len(rows: usize, stride: usize, row_bytes: usize) -> Option<usize> {

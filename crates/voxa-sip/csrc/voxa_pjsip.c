@@ -537,7 +537,8 @@ static pj_status_t voxa_stream_put_frame(pjmedia_vid_dev_stream *strm,
     VoxaShim *shim;
 
     PJ_ASSERT_RETURN(strm != NULL, PJ_EINVAL);
-    if (frame == NULL || frame->buf == NULL || frame->size == 0) {
+    if (!strm->sys.is_running || frame == NULL || frame->buf == NULL ||
+        frame->size == 0) {
         return PJ_SUCCESS;
     }
     if (vs->param.fmt.id != PJMEDIA_FORMAT_I420 ||
@@ -1142,6 +1143,8 @@ int voxa_shim_init(
     pjsua_logging_config_default(&log_cfg);
     pjsua_media_config_default(&media_cfg);
 
+    /* Drive SIP signaling exclusively from SipActor's voxa_shim_poll loop. */
+    ua_cfg.thread_cnt = 0;
     ua_cfg.max_calls = VOXA_MAX_CALLS;
     ua_cfg.user_agent = pj_str("Voxa/0.1");
     ua_cfg.cb.on_reg_state2 = &voxa_on_reg_state2;

@@ -620,6 +620,19 @@ fn mute_and_camera_state_reset_for_next_call() {
     engine
         .send(SipCommand::SetCameraEnabled(false))
         .expect("disable camera");
+    let clear_deadline = Instant::now() + Duration::from_secs(5);
+    while !slot_cleared(&engine.local_video()) {
+        assert!(
+            Instant::now() < clear_deadline,
+            "timed out waiting for local video slot to clear after disabling camera"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(100));
+    assert!(
+        slot_cleared(&engine.local_video()),
+        "local video preview should stay cleared while camera is disabled"
+    );
     engine
         .send(SipCommand::HangupOrReject)
         .expect("hangup first call");
