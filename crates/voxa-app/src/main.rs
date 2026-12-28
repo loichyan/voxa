@@ -1,4 +1,7 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod coordinator;
+mod platform;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,13 +30,18 @@ struct Cli {
 }
 
 fn main() {
+    platform::attach_parent_console();
+
     let cli = Cli::parse();
     init_logging();
+    platform::install_panic_hook();
 
     let (config_path, outcome) = match load_startup_config(cli.config.as_deref()) {
         Ok(loaded) => loaded,
         Err(err) => {
-            eprintln!("{err}");
+            let message = err.to_string();
+            eprintln!("{message}");
+            platform::notify_gui_fatal_error("Voxa configuration error", &message);
             std::process::exit(2);
         }
     };
@@ -66,7 +74,9 @@ fn main() {
         .name("voxa-coordinator".to_string())
         .spawn(move || coordinator.run(intent_rx, view_tx, engine_factory))
         .unwrap_or_else(|err| {
-            eprintln!("failed to spawn coordinator thread: {err}");
+            let message = format!("failed to spawn coordinator thread: {err}");
+            eprintln!("{message}");
+            platform::notify_gui_fatal_error("Voxa failed to start", &message);
             std::process::exit(1);
         });
 
@@ -76,15 +86,27 @@ fn main() {
         local_video,
         remote_video,
     });
+    if let Err(ref err) = ui_result {
+        tracing::error!(error = %err, "UI exited with error");
+        eprintln!("{err}");
+    }
 
     let _ = shutdown_tx.send(UiIntent::Quit);
-    if coordinator_thread.join().is_err() {
+    let coordinator_panicked = coordinator_thread.join().is_err();
+    if coordinator_panicked {
+        tracing::error!("coordinator thread panicked");
         eprintln!("coordinator thread panicked");
-        std::process::exit(1);
     }
 
     if let Err(err) = ui_result {
-        eprintln!("{err}");
+        platform::notify_gui_fatal_error("Voxa failed to start", &err);
+        std::process::exit(1);
+    }
+    if coordinator_panicked {
+        platform::notify_gui_fatal_error(
+            "Voxa encountered an internal error",
+            "coordinator thread panicked",
+        );
         std::process::exit(1);
     }
 }
