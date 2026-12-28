@@ -530,7 +530,7 @@ fn select_graphics_backend() {
     }
 
     if let Err(err) = slint::BackendSelector::new()
-        .require_wgpu_30(slint::wgpu_30::WGPUConfiguration::default())
+        .require_wgpu_30(default_wgpu_configuration())
         .select()
     {
         tracing::warn!(
@@ -538,6 +538,26 @@ fn select_graphics_backend() {
             "WGPU backend unavailable; falling back to default Slint renderer"
         );
     }
+}
+
+fn default_wgpu_configuration() -> slint::wgpu_30::WGPUConfiguration {
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    let mut settings = slint::wgpu_30::WGPUSettings::default();
+
+    #[cfg(target_os = "windows")]
+    {
+        // Prefer DX12 on Windows to avoid buggy legacy Vulkan ICDs crashing in vkCreateDevice,
+        // and use HWND swapchains since Voxa does not use transparent windows.
+        if slint::wgpu_30::wgpu::Backends::from_env().is_none() {
+            settings.backends = slint::wgpu_30::wgpu::Backends::DX12;
+        }
+        if slint::wgpu_30::wgpu::Dx12SwapchainKind::from_env().is_none() {
+            settings.backend_options.dx12.presentation_system =
+                slint::wgpu_30::wgpu::Dx12SwapchainKind::DxgiFromHwnd;
+        }
+    }
+
+    slint::wgpu_30::WGPUConfiguration::Automatic(settings)
 }
 
 fn register_video_renderer(window: &AppWindow, video: VideoUiContext) {
