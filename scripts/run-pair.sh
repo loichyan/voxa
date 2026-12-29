@@ -216,8 +216,42 @@ EOF
   fi
 }
 
+detect_local_ip() {
+  local ip=""
+  if command -v ip >/dev/null 2>&1; then
+    ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}' || true)"
+  fi
+  if [[ -z "$ip" ]] && command -v hostname >/dev/null 2>&1; then
+    ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+  fi
+  printf '%s' "${ip:-127.0.0.1}"
+}
+
+write_contacts() {
+  local path="$1"
+  local peer_uri="$2"
+  local peer_name="$3"
+  local esc_uri esc_name
+  esc_uri="$(toml_escape "$peer_uri")"
+  esc_name="$(toml_escape "$peer_name")"
+  cat >"$path" <<EOF
+[[contacts]]
+uri = "$esc_uri"
+name = "$esc_name"
+EOF
+}
+
 write_config "$tmp_dir/alice.toml" "alice" 5061 "$ALICE_USER" "$ALICE_PASS"
 write_config "$tmp_dir/bob.toml" "bob" 5062 "$BOB_USER" "$BOB_PASS"
+
+if ((PBX)); then
+  write_contacts "$tmp_dir/alice.contacts.toml" "sip:${BOB_USER}@${PBX_DOMAIN}" "bob"
+  write_contacts "$tmp_dir/bob.contacts.toml" "sip:${ALICE_USER}@${PBX_DOMAIN}" "alice"
+else
+  local_ip="$(detect_local_ip)"
+  write_contacts "$tmp_dir/alice.contacts.toml" "sip:${local_ip}:5062" "bob"
+  write_contacts "$tmp_dir/bob.contacts.toml" "sip:${local_ip}:5061" "alice"
+fi
 
 "$voxa_bin" --config "$tmp_dir/alice.toml" &
 pids+=("$!")
