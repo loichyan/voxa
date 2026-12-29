@@ -208,12 +208,7 @@ impl SessionStore {
                     Ok(normalized) => {
                         let peer = canonical_peer_key(&normalized);
                         self.ensure_peer(&peer);
-                        if let Some(explicit_name) = name
-                            .map(|value| value.trim().to_string())
-                            .filter(|value| {
-                                !value.is_empty() && !value.chars().any(char::is_control)
-                            })
-                        {
+                        if let Some(explicit_name) = clean_contact_name(name) {
                             self.peer_names.insert(peer.clone(), explicit_name);
                         } else {
                             self.record_peer_name(&peer, trimmed);
@@ -223,6 +218,78 @@ impl SessionStore {
                     Err(error) => {
                         self.status_banner = Some(error.to_string());
                     }
+                }
+                Vec::new()
+            }
+            UiIntent::UpdatePeer {
+                original_uri,
+                target,
+                name,
+            } => {
+                let old_peer = canonical_peer_key(original_uri.trim());
+                let trimmed = target.trim();
+                let candidate = if trimmed.contains('<') && trimmed.contains('>') {
+                    canonical_peer_key(trimmed)
+                } else {
+                    trimmed.to_string()
+                };
+                let normalized = match normalize_target_uri(&candidate, &self.config) {
+                    Ok(uri) => uri,
+                    Err(error) => {
+                        self.status_banner = Some(error.to_string());
+                        return Vec::new();
+                    }
+                };
+                let new_peer = canonical_peer_key(&normalized);
+                let explicit_name = clean_contact_name(name);
+
+                if new_peer == old_peer {
+                    self.ensure_peer(&new_peer);
+                    match explicit_name {
+                        Some(n) => {
+                            self.peer_names.insert(new_peer.clone(), n);
+                        }
+                        None => {
+                            self.peer_names.remove(&new_peer);
+                        }
+                    }
+                    self.selected_peer = Some(new_peer);
+                    return Vec::new();
+                }
+
+                if self.peers.iter().any(|existing| existing == &new_peer) {
+                    self.peers.retain(|existing| existing != &old_peer);
+                } else if let Some(slot) =
+                    self.peers.iter_mut().find(|existing| **existing == old_peer)
+                {
+                    *slot = new_peer.clone();
+                } else {
+                    self.peers.push(new_peer.clone());
+                }
+
+                self.peer_names.remove(&old_peer);
+                match explicit_name {
+                    Some(n) => {
+                        self.peer_names.insert(new_peer.clone(), n);
+                    }
+                    None => {
+                        self.peer_names.remove(&new_peer);
+                    }
+                }
+
+                if let Some(old_conv) = self.conversations.remove(&old_peer) {
+                    let target_conv = self.conversations.entry(new_peer.clone()).or_default();
+                    for mut message in old_conv {
+                        message.peer_uri = new_peer.clone();
+                        target_conv.push(message);
+                    }
+                    target_conv.sort_by_key(|m| m.id);
+                }
+
+                if self.selected_peer.as_deref() == Some(old_peer.as_str())
+                    || self.selected_peer.is_none()
+                {
+                    self.selected_peer = Some(new_peer);
                 }
                 Vec::new()
             }
@@ -381,6 +448,11 @@ fn initial_registration(config: &Config) -> RegistrationState {
         AccountMode::Direct => RegistrationState::Disabled,
         AccountMode::Registrar => RegistrationState::Registering,
     }
+}
+
+fn clean_contact_name(name: Option<String>) -> Option<String> {
+    name.map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty() && !value.chars().any(char::is_control))
 }
 
 fn format_delivery_error(status_code: u16, reason: &str) -> String {

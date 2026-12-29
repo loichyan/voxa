@@ -281,6 +281,11 @@ pub enum UiIntent {
         target: String,
         name: Option<String>,
     },
+    UpdatePeer {
+        original_uri: String,
+        target: String,
+        name: Option<String>,
+    },
     RemovePeer(String),
     Dial { target: String, with_video: bool },
     AcceptIncoming { with_video: bool },

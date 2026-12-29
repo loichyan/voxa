@@ -647,3 +647,132 @@ fn contacts_load_add_and_remove_preserve_active_call() {
     );
     assert!(snapshot.active_call.is_some());
 }
+
+#[test]
+fn update_peer_renames_clears_migrates_merges_and_rejects_invalid() {
+    let mut store = SessionStore::with_contacts(
+        registrar_config(),
+        LOCAL_URI.to_string(),
+        vec![
+            ContactEntry {
+                uri: "sip:1002@example.com:5060".to_string(),
+                name: Some("Bob".to_string()),
+            },
+            ContactEntry {
+                uri: "sip:1003@example.com:5060".to_string(),
+                name: Some("Carol".to_string()),
+            },
+        ],
+    );
+    let _ = store.apply_ui_intent(
+        UiIntent::SendChat {
+            target: "1002".to_string(),
+            markdown: "msg1".to_string(),
+        },
+        10,
+    );
+    let _ = store.apply_ui_intent(
+        UiIntent::SendChat {
+            target: "1003".to_string(),
+            markdown: "msg2".to_string(),
+        },
+        11,
+    );
+
+    // Rename in-place preserving order.
+    let _ = store.apply_ui_intent(
+        UiIntent::UpdatePeer {
+            original_uri: "sip:1002@example.com:5060".to_string(),
+            target: "1002".to_string(),
+            name: Some("Robert".to_string()),
+        },
+        12,
+    );
+    assert_eq!(
+        store.contacts(),
+        vec![
+            ContactEntry {
+                uri: "sip:1002@example.com:5060".to_string(),
+                name: Some("Robert".to_string()),
+            },
+            ContactEntry {
+                uri: "sip:1003@example.com:5060".to_string(),
+                name: Some("Carol".to_string()),
+            },
+        ]
+    );
+
+    // Clear display name.
+    let _ = store.apply_ui_intent(
+        UiIntent::UpdatePeer {
+            original_uri: "sip:1002@example.com:5060".to_string(),
+            target: "1002".to_string(),
+            name: None,
+        },
+        13,
+    );
+    assert!(
+        !store
+            .snapshot()
+            .peer_names
+            .contains_key("sip:1002@example.com:5060")
+    );
+
+    // Change URI in-place and migrate conversation + selected_peer.
+    let _ = store.apply_ui_intent(
+        UiIntent::UpdatePeer {
+            original_uri: "sip:1002@example.com:5060".to_string(),
+            target: "sip:1004;transport=tcp".to_string(),
+            name: Some("Dave".to_string()),
+        },
+        14,
+    );
+    let snap = store.snapshot();
+    assert_eq!(
+        snap.peers,
+        vec!["sip:1004@example.com:5060", "sip:1003@example.com:5060"]
+    );
+    assert_eq!(snap.selected_peer.as_deref(), Some("sip:1004@example.com:5060"));
+    assert_eq!(snap.conversations["sip:1004@example.com:5060"].len(), 1);
+    assert_eq!(
+        snap.conversations["sip:1004@example.com:5060"][0].peer_uri,
+        "sip:1004@example.com:5060"
+    );
+
+    // Invalid target sets banner and keeps original contact untouched.
+    let _ = store.apply_ui_intent(
+        UiIntent::UpdatePeer {
+            original_uri: "sip:1004@example.com:5060".to_string(),
+            target: "sip:bad:0".to_string(),
+            name: Some("Ignored".to_string()),
+        },
+        15,
+    );
+    assert!(store.snapshot().status_banner.is_some());
+    assert_eq!(
+        store.snapshot().peers,
+        vec!["sip:1004@example.com:5060", "sip:1003@example.com:5060"]
+    );
+
+    // Merge into existing contact keeps both messages sorted by id.
+    let _ = store.apply_ui_intent(
+        UiIntent::UpdatePeer {
+            original_uri: "sip:1004@example.com:5060".to_string(),
+            target: "1003".to_string(),
+            name: Some("Merged".to_string()),
+        },
+        16,
+    );
+    let snap = store.snapshot();
+    assert_eq!(snap.peers, vec!["sip:1003@example.com:5060"]);
+    assert_eq!(
+        snap.peer_names
+            .get("sip:1003@example.com:5060")
+            .map(String::as_str),
+        Some("Merged")
+    );
+    let conv = &snap.conversations["sip:1003@example.com:5060"];
+    assert_eq!(conv.len(), 2);
+    assert_eq!(conv[0].markdown, "msg1");
+    assert_eq!(conv[1].markdown, "msg2");
+}
