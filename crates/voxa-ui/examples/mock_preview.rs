@@ -127,6 +127,60 @@ fn run_mock_backend(
                     break;
                 }
             }
+            UiIntent::UpdatePeer {
+                original_uri,
+                target,
+                name,
+            } => {
+                let old_uri = voxa_core::uri::canonical_peer_key(&original_uri);
+                let new_uri = match voxa_core::uri::normalize_target_uri(&target, &snapshot.config) {
+                    Ok(normalized) => voxa_core::uri::canonical_peer_key(&normalized),
+                    Err(err) => {
+                        snapshot.status_banner = Some(err.to_string());
+                        if !send_snapshot(&state_tx, &snapshot) {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+                let cleaned_name = name
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty());
+
+                if new_uri != old_uri {
+                    if snapshot.peers.iter().any(|known| known == &new_uri) {
+                        snapshot.peers.retain(|known| known != &old_uri);
+                    } else if let Some(slot) =
+                        snapshot.peers.iter_mut().find(|known| **known == old_uri)
+                    {
+                        *slot = new_uri.clone();
+                    } else {
+                        snapshot.peers.push(new_uri.clone());
+                    }
+                    if let Some(old_conv) = snapshot.conversations.remove(&old_uri) {
+                        let target_conv =
+                            snapshot.conversations.entry(new_uri.clone()).or_default();
+                        for mut msg in old_conv {
+                            msg.peer_uri = new_uri.clone();
+                            target_conv.push(msg);
+                        }
+                        target_conv.sort_by_key(|m| m.id);
+                    }
+                }
+                snapshot.peer_names.remove(&old_uri);
+                match cleaned_name {
+                    Some(n) => {
+                        snapshot.peer_names.insert(new_uri.clone(), n);
+                    }
+                    None => {
+                        snapshot.peer_names.remove(&new_uri);
+                    }
+                }
+                snapshot.selected_peer = Some(new_uri);
+                if !send_snapshot(&state_tx, &snapshot) {
+                    break;
+                }
+            }
             UiIntent::RemovePeer(target) => {
                 let uri = voxa_core::uri::canonical_peer_key(&target);
                 snapshot.peers.retain(|known| known != &uri);

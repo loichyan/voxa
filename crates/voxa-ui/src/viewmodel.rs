@@ -171,8 +171,17 @@ pub(crate) fn peer_rows(snapshot: &SessionSnapshot) -> Vec<PeerRow> {
         .filter(|uri| seen.insert((*uri).clone()))
         .map(|uri| {
             let label = peer_label(uri, &snapshot.peer_names);
+            let address = format_peer_address(uri);
+            let edit_target = if address.is_empty() {
+                uri.clone()
+            } else {
+                format!("sip:{address}")
+            };
+            let name = snapshot.peer_names.get(uri).cloned().unwrap_or_default();
             PeerRow {
                 uri: uri.clone().into(),
+                name: name.into(),
+                edit_target: edit_target.into(),
                 title: label.title.into(),
                 subtitle: label.subtitle.into(),
                 selected: snapshot.selected_peer.as_deref() == Some(uri.as_str()),
@@ -339,21 +348,29 @@ mod tests {
         assert_eq!(rows.len(), 4);
 
         assert_eq!(rows[0].uri, "sip:172.30.0.233:5060");
+        assert_eq!(rows[0].name, "Bob");
+        assert_eq!(rows[0].edit_target, "sip:172.30.0.233");
         assert_eq!(rows[0].title, "Bob");
         assert_eq!(rows[0].subtitle, "172.30.0.233");
         assert!(rows[0].selected);
 
         assert_eq!(rows[1].uri, "sip:172.30.0.234:5062");
+        assert_eq!(rows[1].name, "Carol");
+        assert_eq!(rows[1].edit_target, "sip:172.30.0.234:5062");
         assert_eq!(rows[1].title, "Carol");
         assert_eq!(rows[1].subtitle, "172.30.0.234:5062");
         assert!(!rows[1].selected);
 
         assert_eq!(rows[2].uri, "sip:172.30.0.235:5060");
+        assert_eq!(rows[2].name, "");
+        assert_eq!(rows[2].edit_target, "sip:172.30.0.235");
         assert_eq!(rows[2].title, "172.30.0.235");
         assert_eq!(rows[2].subtitle, "");
         assert!(!rows[2].selected);
 
         assert_eq!(rows[3].uri, "sip:1001@pbx:5060");
+        assert_eq!(rows[3].name, "");
+        assert_eq!(rows[3].edit_target, "sip:1001@pbx");
         assert_eq!(rows[3].title, "1001");
         assert_eq!(rows[3].subtitle, "1001@pbx");
         assert!(!rows[3].selected);

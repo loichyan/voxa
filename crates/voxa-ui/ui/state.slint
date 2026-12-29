@@ -1,5 +1,7 @@
 export struct PeerRow {
     uri: string,
+    name: string,
+    edit-target: string,
     title: string,
     subtitle: string,
     selected: bool,
@@ -56,6 +58,7 @@ export global SessionState {
 
     callback select-peer(uri: string);
     callback add-peer(target: string, name: string);
+    callback update-peer(original-uri: string, target: string, name: string);
     callback remove-peer(uri: string);
     callback dial-audio();
     callback dial-video();

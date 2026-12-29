@@ -349,6 +349,22 @@ fn wire_callbacks(
     });
 
     let tx = intent_tx.clone();
+    session.on_update_peer(move |original_uri, target, name| {
+        let original_uri = original_uri.trim().to_string();
+        let target = target.trim().to_string();
+        if original_uri.is_empty() || target.is_empty() {
+            return;
+        }
+        let trimmed_name = name.trim();
+        let name = (!trimmed_name.is_empty()).then(|| trimmed_name.to_string());
+        let _ = tx.send(UiIntent::UpdatePeer {
+            original_uri,
+            target,
+            name,
+        });
+    });
+
+    let tx = intent_tx.clone();
     session.on_remove_peer(move |uri| {
         if !uri.is_empty() {
             let _ = tx.send(UiIntent::RemovePeer(uri.to_string()));
