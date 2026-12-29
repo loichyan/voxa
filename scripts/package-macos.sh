@@ -54,6 +54,8 @@ cat >"$CONTENTS_DIR/Info.plist" <<EOF
   <string>Voxa needs camera access for 1v1 SIP video calls.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Voxa needs microphone access for 1v1 SIP audio and video calls.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Voxa needs local network access to connect to SIP peers on your local network.</string>
 </dict>
 </plist>
 EOF
