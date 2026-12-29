@@ -9,7 +9,8 @@ use slint::{
     VecModel, Weak,
 };
 use voxa_core::contracts::{
-    AccountConfig, Config, MediaConfig, NatConfig, SessionSnapshot, UiIntent, UiViewUpdate,
+    AccountConfig, AccountMode, Config, MediaConfig, NatConfig, SessionSnapshot, SipTransport,
+    UiIntent, UiViewUpdate,
 };
 use voxa_core::frame::FrameSlot;
 
@@ -289,14 +290,20 @@ fn wire_callbacks(
             }
         };
 
-        let account = if cfg_state.get_registrar() {
-            AccountConfig::Registrar {
-                domain: cfg_state.get_domain().trim().to_string(),
-                username: cfg_state.get_username().trim().to_string(),
-                password: cfg_state.get_password().to_string(),
-            }
-        } else {
-            AccountConfig::Direct
+        let account = AccountConfig {
+            mode: if cfg_state.get_registrar() {
+                AccountMode::Registrar
+            } else {
+                AccountMode::Direct
+            },
+            domain: cfg_state.get_domain().trim().to_string(),
+            username: cfg_state.get_username().trim().to_string(),
+            password: cfg_state.get_password().to_string(),
+        };
+        let transport = match cfg_state.get_transport().as_str() {
+            "udp" => SipTransport::Udp,
+            "tcp" => SipTransport::Tcp,
+            _ => SipTransport::Auto,
         };
         let stun_server = {
             let trimmed = cfg_state.get_stun_server().trim().to_string();
@@ -305,6 +312,7 @@ fn wire_callbacks(
         let config = Config {
             display_name: cfg_state.get_display_name().trim().to_string(),
             bind_port,
+            transport,
             account,
             media: MediaConfig {
                 null_audio: cfg_state.get_null_audio(),
@@ -326,6 +334,24 @@ fn wire_callbacks(
     session.on_select_peer(move |uri| {
         if !uri.is_empty() {
             let _ = tx.send(UiIntent::SelectPeer(uri.to_string()));
+        }
+    });
+
+    let tx = intent_tx.clone();
+    session.on_add_peer(move |target, name| {
+        let target = target.trim().to_string();
+        if target.is_empty() {
+            return;
+        }
+        let trimmed_name = name.trim();
+        let name = (!trimmed_name.is_empty()).then(|| trimmed_name.to_string());
+        let _ = tx.send(UiIntent::AddPeer { target, name });
+    });
+
+    let tx = intent_tx.clone();
+    session.on_remove_peer(move |uri| {
+        if !uri.is_empty() {
+            let _ = tx.send(UiIntent::RemovePeer(uri.to_string()));
         }
     });
 
@@ -438,25 +464,20 @@ fn dial_target(session: &SessionState<'_>) -> String {
 }
 
 fn fill_form(cfg_state: &ConfigState<'_>, config: &Config) {
-    cfg_state.set_registrar(matches!(&config.account, AccountConfig::Registrar { .. }));
+    cfg_state.set_registrar(config.account.is_registrar());
+    cfg_state.set_transport(
+        match config.transport {
+            SipTransport::Auto => "auto",
+            SipTransport::Udp => "udp",
+            SipTransport::Tcp => "tcp",
+        }
+        .into(),
+    );
     cfg_state.set_display_name(config.display_name.clone().into());
     cfg_state.set_bind_port(config.bind_port.to_string().into());
-    match &config.account {
-        AccountConfig::Direct => {
-            cfg_state.set_domain("".into());
-            cfg_state.set_username("".into());
-            cfg_state.set_password("".into());
-        }
-        AccountConfig::Registrar {
-            domain,
-            username,
-            password,
-        } => {
-            cfg_state.set_domain(domain.clone().into());
-            cfg_state.set_username(username.clone().into());
-            cfg_state.set_password(password.clone().into());
-        }
-    }
+    cfg_state.set_domain(config.account.domain.clone().into());
+    cfg_state.set_username(config.account.username.clone().into());
+    cfg_state.set_password(config.account.password.clone().into());
     cfg_state.set_video_enabled(config.media.video_enabled);
     cfg_state.set_colorbar_video(config.media.colorbar_video);
     cfg_state.set_null_audio(config.media.null_audio);

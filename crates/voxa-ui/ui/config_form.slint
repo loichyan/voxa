@@ -175,6 +175,53 @@ export component ConfigForm inherits Rectangle {
                 text: "媒体与网络";
             }
 
+            HorizontalLayout {
+                alignment: start;
+                spacing: 6px;
+                Text {
+                    text: "SIP 传输";
+                    color: Theme.ink-2;
+                    font-size: Theme.fs-label;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: "transport";
+                    color: Theme.ink-3;
+                    font-size: Theme.fs-meta;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                height: Theme.control-h + 6px;
+                border-radius: Theme.r-md;
+                background: Theme.raised;
+
+                HorizontalLayout {
+                    padding: 3px;
+                    spacing: 3px;
+
+                    ModeSegment {
+                        horizontal-stretch: 1;
+                        label: "自动";
+                        selected: ConfigState.transport == "auto";
+                        clicked => { ConfigState.transport = "auto"; }
+                    }
+                    ModeSegment {
+                        horizontal-stretch: 1;
+                        label: "UDP";
+                        selected: ConfigState.transport == "udp";
+                        clicked => { ConfigState.transport = "udp"; }
+                    }
+                    ModeSegment {
+                        horizontal-stretch: 1;
+                        label: "TCP";
+                        selected: ConfigState.transport == "tcp";
+                        clicked => { ConfigState.transport = "tcp"; }
+                    }
+                }
+            }
+
             LabeledSwitch {
                 label: "启用视频";
                 hint: "video_enabled";

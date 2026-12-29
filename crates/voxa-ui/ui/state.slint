@@ -19,6 +19,7 @@ export global ConfigState {
     in-out property <bool> settings-can-cancel: false;
 
     in-out property <bool> registrar: false;
+    in-out property <string> transport: "auto";
     in-out property <string> display-name;
     in-out property <string> bind-port: "5060";
     in-out property <string> domain;
@@ -54,6 +55,8 @@ export global SessionState {
     in-out property <bool> gpu-accelerated: false;
 
     callback select-peer(uri: string);
+    callback add-peer(target: string, name: string);
+    callback remove-peer(uri: string);
     callback dial-audio();
     callback dial-video();
     callback send-chat();

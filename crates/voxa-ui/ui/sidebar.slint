@@ -7,6 +7,10 @@ import { SectionLabel, SoftButton } from "widgets.slint";
 export component Sidebar inherits Rectangle {
     callback focus-chat();
 
+    in-out property <bool> adding-contact: false;
+    in-out property <string> new-contact-target;
+    in-out property <string> new-contact-name;
+
     width: 260px;
     background: Theme.surface;
 
@@ -52,8 +56,89 @@ export component Sidebar inherits Rectangle {
 
         Rectangle { height: Theme.s2; }
 
-        SectionLabel {
-            text: "联系人";
+        HorizontalLayout {
+            spacing: Theme.s2;
+            SectionLabel {
+                text: "联系人";
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if !root.adding-contact : add-toggle := Rectangle {
+                width: add-label.preferred-width + 14px;
+                height: 24px;
+                border-radius: Theme.r-sm;
+                background: add-toggle-touch.has-hover ? Theme.hover : transparent;
+
+                accessible-role: button;
+                accessible-label: "添加联系人";
+                accessible-action-default => {
+                    root.adding-contact = true;
+                }
+
+                add-label := Text {
+                    text: "+ 添加";
+                    color: Theme.ink-2;
+                    font-size: Theme.fs-label;
+                    font-weight: 500;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                add-toggle-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.adding-contact = true;
+                    }
+                }
+            }
+        }
+
+        if root.adding-contact : Rectangle {
+            background: Theme.bg;
+            border-radius: Theme.r-md;
+            border-width: 1px;
+            border-color: Theme.line;
+            preferred-height: add-form.preferred-height;
+
+            add-form := VerticalLayout {
+                padding: Theme.s2;
+                spacing: Theme.s2;
+
+                LineEdit {
+                    height: Theme.control-h;
+                    text <=> root.new-contact-target;
+                    placeholder-text: "分机号或 sip:host:port";
+                }
+                LineEdit {
+                    height: Theme.control-h;
+                    text <=> root.new-contact-name;
+                    placeholder-text: "备注名（可选）";
+                }
+                HorizontalLayout {
+                    spacing: Theme.s2;
+                    SoftButton {
+                        text: "取消";
+                        horizontal-stretch: 1;
+                        clicked => {
+                            root.adding-contact = false;
+                            root.new-contact-target = "";
+                            root.new-contact-name = "";
+                        }
+                    }
+                    SoftButton {
+                        text: "保存";
+                        primary: true;
+                        horizontal-stretch: 1;
+                        enabled: root.new-contact-target != "";
+                        clicked => {
+                            SessionState.add-peer(root.new-contact-target, root.new-contact-name);
+                            root.adding-contact = false;
+                            root.new-contact-target = "";
+                            root.new-contact-name = "";
+                        }
+                    }
+                }
+            }
         }
 
         ScrollView {
@@ -61,11 +146,11 @@ export component Sidebar inherits Rectangle {
 
             VerticalLayout {
                 spacing: 2px;
-                for peer in SessionState.peers : Rectangle {
+                for peer in SessionState.peers : row := Rectangle {
                     height: peer.subtitle != "" ? 48px : 36px;
                     border-radius: Theme.r-sm;
                     background: peer.selected ? Theme.accent-soft
-                        : peer-touch.has-hover ? Theme.hover
+                        : (peer-touch.has-hover || del-touch.has-hover) ? Theme.hover
                         : transparent;
 
                     animate background {
@@ -78,34 +163,73 @@ export component Sidebar inherits Rectangle {
                     accessible-item-selectable: true;
                     accessible-item-selected: peer.selected;
 
-                    VerticalLayout {
+                    HorizontalLayout {
                         width: 100%;
                         height: 100%;
                         padding-left: Theme.s3;
-                        padding-right: Theme.s3;
-                        alignment: center;
-                        spacing: 2px;
+                        padding-right: 6px;
+                        spacing: 4px;
 
-                        Text {
-                            text: peer.title;
-                            color: peer.selected ? Theme.ink : Theme.ink-2;
-                            font-size: Theme.fs-body;
-                            font-weight: peer.selected ? 600 : 400;
-                            horizontal-alignment: left;
-                            overflow: elide;
-                        }
-                        if peer.subtitle != "" : Text {
-                            text: peer.subtitle;
-                            color: Theme.ink-3;
-                            font-size: Theme.fs-meta;
-                            horizontal-alignment: left;
-                            overflow: elide;
-                        }
-                    }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            VerticalLayout {
+                                width: 100%;
+                                height: 100%;
+                                alignment: center;
+                                spacing: 2px;
 
-                    peer-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { SessionState.select-peer(peer.uri); }
+                                Text {
+                                    text: peer.title;
+                                    color: peer.selected ? Theme.ink : Theme.ink-2;
+                                    font-size: Theme.fs-body;
+                                    font-weight: peer.selected ? 600 : 400;
+                                    horizontal-alignment: left;
+                                    overflow: elide;
+                                }
+                                if peer.subtitle != "" : Text {
+                                    text: peer.subtitle;
+                                    color: Theme.ink-3;
+                                    font-size: Theme.fs-meta;
+                                    horizontal-alignment: left;
+                                    overflow: elide;
+                                }
+                            }
+
+                            peer-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { SessionState.select-peer(peer.uri); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+
+                            Rectangle {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: Theme.r-sm;
+                                background: del-touch.has-hover ? Theme.danger-soft : transparent;
+
+                                accessible-role: button;
+                                accessible-label: "删除 " + peer.title;
+                                accessible-action-default => {
+                                    SessionState.remove-peer(peer.uri);
+                                }
+
+                                Image {
+                                    width: 14px;
+                                    height: 14px;
+                                    source: Icons.x;
+                                    colorize: del-touch.has-hover ? Theme.danger-text : Theme.ink-3;
+                                }
+
+                                del-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { SessionState.remove-peer(peer.uri); }
+                                }
+                            }
+                        }
                     }
                 }
                 if SessionState.peers.length == 0 : Text {

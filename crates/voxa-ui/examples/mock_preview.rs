@@ -5,8 +5,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use voxa_core::contracts::{
-    AccountConfig, ActiveCall, CallDirection, CallPhase, ChatMessage, ChatSender, Config,
-    RegistrationState, SessionSnapshot, UiIntent, UiViewUpdate,
+    ActiveCall, CallDirection, CallPhase, ChatMessage, ChatSender, Config, RegistrationState,
+    SessionSnapshot, UiIntent, UiViewUpdate,
 };
 use voxa_core::frame::FrameSlot;
 use voxa_ui::{UiChannels, run_ui};
@@ -101,6 +101,40 @@ fn run_mock_backend(
                     snapshot.peers.push(peer.clone());
                 }
                 snapshot.selected_peer = Some(peer);
+                if !send_snapshot(&state_tx, &snapshot) {
+                    break;
+                }
+            }
+            UiIntent::AddPeer { target, name } => {
+                let uri = match voxa_core::uri::normalize_target_uri(&target, &snapshot.config) {
+                    Ok(normalized) => voxa_core::uri::canonical_peer_key(&normalized),
+                    Err(err) => {
+                        snapshot.status_banner = Some(err.to_string());
+                        if !send_snapshot(&state_tx, &snapshot) {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+                if !snapshot.peers.iter().any(|known| known == &uri) {
+                    snapshot.peers.push(uri.clone());
+                }
+                if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
+                    snapshot.peer_names.insert(uri.clone(), name);
+                }
+                snapshot.selected_peer = Some(uri);
+                if !send_snapshot(&state_tx, &snapshot) {
+                    break;
+                }
+            }
+            UiIntent::RemovePeer(target) => {
+                let uri = voxa_core::uri::canonical_peer_key(&target);
+                snapshot.peers.retain(|known| known != &uri);
+                snapshot.peer_names.remove(&uri);
+                snapshot.conversations.remove(&uri);
+                if snapshot.selected_peer.as_deref() == Some(uri.as_str()) {
+                    snapshot.selected_peer = snapshot.peers.first().cloned();
+                }
                 if !send_snapshot(&state_tx, &snapshot) {
                     break;
                 }
@@ -284,15 +318,18 @@ fn initial_snapshot(config: &Config) -> SessionSnapshot {
 }
 
 fn refresh_identity(snapshot: &mut SessionSnapshot) {
-    snapshot.local_uri = match &snapshot.config.account {
-        AccountConfig::Registrar {
-            domain, username, ..
-        } => format!("sip:{username}@{domain}"),
-        AccountConfig::Direct => format!("sip:192.168.1.20:{}", snapshot.config.bind_port),
+    snapshot.local_uri = if snapshot.config.account.is_registrar() {
+        format!(
+            "sip:{}@{}",
+            snapshot.config.account.username, snapshot.config.account.domain
+        )
+    } else {
+        format!("sip:192.168.1.20:{}", snapshot.config.bind_port)
     };
-    snapshot.registration = match &snapshot.config.account {
-        AccountConfig::Registrar { .. } => RegistrationState::Registered,
-        AccountConfig::Direct => RegistrationState::Disabled,
+    snapshot.registration = if snapshot.config.account.is_registrar() {
+        RegistrationState::Registered
+    } else {
+        RegistrationState::Disabled
     };
 }
 
