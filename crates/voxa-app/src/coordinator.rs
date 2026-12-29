@@ -3,11 +3,13 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError};
-use voxa_core::config::save_config_atomic;
+use voxa_core::config::{
+    contacts_path_for_config, load_contacts, save_config_atomic, save_contacts_atomic,
+};
 use voxa_core::store::SessionStore;
 use voxa_core::{
-    Config, ConfigLoadOutcome, FrameSlot, SipBackend, SipCommand, SipError, SipEvent, UiIntent,
-    UiViewUpdate,
+    Config, ConfigLoadOutcome, ContactEntry, FrameSlot, SipBackend, SipCommand, SipError, SipEvent,
+    UiIntent, UiViewUpdate,
 };
 
 const ENGINE_POLL_TIMEOUT: Duration = Duration::from_millis(20);
@@ -44,12 +46,15 @@ impl Coordinator {
             + Send
             + 'static,
     {
+        let contacts_path = contacts_path_for_config(&self.config_path);
         let mut runtime = RuntimeState {
             config_path: self.config_path,
+            contacts_path,
             local_video: self.local_video,
             remote_video: self.remote_video,
             engine: None,
             store: None,
+            last_saved_contacts: Vec::new(),
             onboarded: false,
         };
 
@@ -73,8 +78,10 @@ impl Coordinator {
                 ) {
                     Ok(engine) => {
                         let local_uri = engine.local_uri().to_string();
-                        let store = SessionStore::new(config, local_uri);
+                        let initial_contacts = load_initial_contacts(&runtime.contacts_path);
+                        let store = SessionStore::with_contacts(config, local_uri, initial_contacts);
                         let snapshot = store.snapshot();
+                        runtime.last_saved_contacts = store.contacts();
                         runtime.engine = Some(engine);
                         runtime.store = Some(store);
                         runtime.onboarded = true;
@@ -119,10 +126,12 @@ impl Coordinator {
 
 struct RuntimeState {
     config_path: PathBuf,
+    contacts_path: PathBuf,
     local_video: Arc<FrameSlot>,
     remote_video: Arc<FrameSlot>,
     engine: Option<Box<dyn SipBackend>>,
     store: Option<SessionStore>,
+    last_saved_contacts: Vec<ContactEntry>,
     onboarded: bool,
 }
 
@@ -190,8 +199,10 @@ impl RuntimeState {
                         store.snapshot()
                     }
                     None => {
-                        let store = SessionStore::new(config, local_uri);
+                        let initial_contacts = load_initial_contacts(&self.contacts_path);
+                        let store = SessionStore::with_contacts(config, local_uri, initial_contacts);
                         let snapshot = store.snapshot();
+                        self.last_saved_contacts = store.contacts();
                         self.store = Some(store);
                         snapshot
                     }
@@ -240,7 +251,9 @@ impl RuntimeState {
             }
         }
 
-        send_view(view_tx, UiViewUpdate::SyncSession(store.snapshot()));
+        let snapshot = store.snapshot();
+        self.persist_contacts_if_changed();
+        send_view(view_tx, UiViewUpdate::SyncSession(snapshot));
     }
 
     fn handle_sip_event(&mut self, event: SipEvent, view_tx: &Sender<UiViewUpdate>) {
@@ -248,7 +261,23 @@ impl RuntimeState {
             return;
         };
         store.apply_sip_event(event, now_epoch_sec());
-        send_view(view_tx, UiViewUpdate::SyncSession(store.snapshot()));
+        let snapshot = store.snapshot();
+        self.persist_contacts_if_changed();
+        send_view(view_tx, UiViewUpdate::SyncSession(snapshot));
+    }
+
+    fn persist_contacts_if_changed(&mut self) {
+        let Some(store) = self.store.as_ref() else {
+            return;
+        };
+        let current = store.contacts();
+        if current == self.last_saved_contacts {
+            return;
+        }
+        match save_contacts_atomic(&self.contacts_path, &current) {
+            Ok(()) => self.last_saved_contacts = current,
+            Err(err) => tracing::warn!(%err, path = %self.contacts_path.display(), "failed to save contacts"),
+        }
     }
 
     fn report_config_error(&self, config: Config, error: String, view_tx: &Sender<UiViewUpdate>) {
@@ -261,6 +290,16 @@ impl RuntimeState {
             }
         };
         send_view(view_tx, update);
+    }
+}
+
+fn load_initial_contacts(path: &std::path::Path) -> Vec<ContactEntry> {
+    match load_contacts(path) {
+        Ok(contacts) => contacts,
+        Err(err) => {
+            tracing::warn!(%err, path = %path.display(), "failed to load contacts; starting with empty list");
+            Vec::new()
+        }
     }
 }
 
@@ -589,6 +628,7 @@ mod tests {
     impl Drop for TempConfigPath {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(contacts_path_for_config(&self.0));
         }
     }
 
@@ -715,5 +755,81 @@ mod tests {
             UiViewUpdate::SyncSession(snapshot) if snapshot.config == recovered
         ));
         assert_eq!(updates[3], UiViewUpdate::Shutdown);
+    }
+
+    #[test]
+    fn coordinator_persists_reloads_and_removes_contacts() {
+        let temp = TempConfigPath::new("contacts");
+        let contacts_path = contacts_path_for_config(&temp.0);
+        let cfg = Config {
+            bind_port: 5085,
+            account: voxa_core::AccountConfig::registrar("pbx.example.com", "1001", "pw"),
+            ..Config::default()
+        };
+
+        let (intent_tx, intent_rx) = unbounded();
+        let (view_tx, view_rx) = unbounded();
+        intent_tx
+            .send(UiIntent::AddPeer {
+                target: "1002".to_string(),
+                name: Some("Bob".to_string()),
+            })
+            .unwrap();
+        intent_tx.send(UiIntent::Quit).unwrap();
+        let coordinator = Coordinator::new(
+            temp.0.clone(),
+            ConfigLoadOutcome::Loaded(cfg.clone()),
+            FrameSlot::new(),
+            FrameSlot::new(),
+        );
+        coordinator.run(intent_rx, view_tx, |_, local, remote| {
+            Ok(fake_engine(
+                "run1",
+                Arc::new(Mutex::new(Vec::new())),
+                Arc::new(Mutex::new(Vec::new())),
+                local,
+                remote,
+            ))
+        });
+        let _ = view_rx.try_iter().count();
+        assert_eq!(
+            load_contacts(&contacts_path).unwrap(),
+            vec![ContactEntry {
+                uri: "sip:1002@pbx.example.com:5060".to_string(),
+                name: Some("Bob".to_string()),
+            }]
+        );
+
+        let (intent_tx, intent_rx) = unbounded();
+        let (view_tx, view_rx) = unbounded();
+        intent_tx
+            .send(UiIntent::RemovePeer(
+                "sip:1002@pbx.example.com:5060".to_string(),
+            ))
+            .unwrap();
+        intent_tx.send(UiIntent::Quit).unwrap();
+        let coordinator = Coordinator::new(
+            temp.0.clone(),
+            ConfigLoadOutcome::Loaded(cfg),
+            FrameSlot::new(),
+            FrameSlot::new(),
+        );
+        coordinator.run(intent_rx, view_tx, |_, local, remote| {
+            Ok(fake_engine(
+                "run2",
+                Arc::new(Mutex::new(Vec::new())),
+                Arc::new(Mutex::new(Vec::new())),
+                local,
+                remote,
+            ))
+        });
+        let updates: Vec<_> = view_rx.try_iter().collect();
+        assert!(matches!(
+            &updates[0],
+            UiViewUpdate::SyncSession(snapshot)
+                if snapshot.peers == vec!["sip:1002@pbx.example.com:5060"]
+                    && snapshot.peer_names.get("sip:1002@pbx.example.com:5060").map(String::as_str) == Some("Bob")
+        ));
+        assert!(load_contacts(&contacts_path).unwrap().is_empty());
     }
 }
