@@ -64,17 +64,20 @@ Voxa currently uses plain UDP/TCP SIP without TLS/SRTP. For sensitive networks, 
 
 ## Configuration
 
-Voxa writes `config.toml` atomically (mode `0600` on Unix). Default paths:
+Voxa writes `config.toml` and `contacts.toml` atomically (mode `0600` on Unix). For custom `--config <path>` filenames, contacts are stored beside it as `<stem>.contacts.toml`. Default paths:
 
 - Linux: `$XDG_CONFIG_HOME/voxa/config.toml` (fallback: `$HOME/.config/voxa/config.toml`)
 - macOS: `$XDG_CONFIG_HOME/voxa/config.toml` (fallback: `$HOME/Library/Application Support/voxa/config.toml`)
 - Windows: `%APPDATA%\voxa\config.toml` (fallback: `%USERPROFILE%\.config\voxa\config.toml`)
+
+`transport` accepts `"auto"` (default; UDP below 1300 B, automatic TCP above), `"udp"` (disables automatic TCP switching), or `"tcp"`. Dial targets may override the transport per request via `;transport=tcp` or `;transport=udp`. Switching `account.mode` between `"direct"` and `"registrar"` preserves saved registrar fields (`domain`, `username`, `password`).
 
 Direct mode:
 
 ```toml
 display_name = "alice"
 bind_port = 5061
+transport = "auto"
 
 [account]
 mode = "direct"
@@ -94,6 +97,7 @@ Registrar mode:
 ```toml
 display_name = "alice"
 bind_port = 5061
+transport = "auto"
 
 [account]
 mode = "registrar"
