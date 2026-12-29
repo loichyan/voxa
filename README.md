@@ -51,7 +51,7 @@ For a temporary shared server (e.g. a classroom demo):
 
 1. Replace the default passwords (`voxa1001`–`voxa1003`) in `deploy/asterisk/pjsip.conf` before exposing the server. To add users, copy a 3-stanza block inheriting `(voxa-endpoint)` and `(voxa-aor)` (the endpoint section, AOR section, and `username` must use the same ID).
 2. On a cloud VPS behind 1:1 NAT, uncomment and set `external_signaling_address`, `external_media_address`, and `local_net` in `deploy/asterisk/pjsip.conf`.
-3. Open UDP ports `5060` and `10000-10050` in the host firewall / cloud security group (`deploy/compose.yaml` uses `network_mode: host` on Linux; drop `,Z` from volume mounts if a non-SELinux runtime rejects it).
+3. Open `5060/udp`, `5060/tcp`, and `10000-10050/udp` in the host firewall / cloud security group (`deploy/compose.yaml` uses `network_mode: host` on Linux; drop `,Z` from volume mounts if a non-SELinux runtime rejects it).
 4. Start and stop with `docker compose` (or `podman compose`):
 
 ```bash
@@ -60,7 +60,7 @@ docker compose -f deploy/compose.yaml exec asterisk asterisk -rx "pjsip show con
 docker compose -f deploy/compose.yaml down
 ```
 
-Voxa currently uses plain UDP SIP without TLS/SRTP. For sensitive networks, run the server behind Tailscale/WireGuard or keep it running only during demos.
+Voxa currently uses plain UDP/TCP SIP without TLS/SRTP. For sensitive networks, run the server behind Tailscale/WireGuard or keep it running only during demos.
 
 ## Configuration
 

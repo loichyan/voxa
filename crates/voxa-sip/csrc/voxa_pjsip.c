@@ -2,7 +2,9 @@
 
 #include <pj/addr_resolv.h>
 #include <pjmedia-videodev/videodev_imp.h>
+#include <pjmedia/endpoint.h>
 #include <pjmedia/format.h>
+#include <pjmedia/sdp.h>
 #include <pjsua-lib/pjsua.h>
 
 #include <stdarg.h>
@@ -26,6 +28,7 @@ struct VoxaShim {
     void *user_data;
 
     pjsua_transport_id transport_id;
+    pjsua_transport_id tcp_transport_id;
     pjsua_acc_id acc_id;
     pjsua_call_id active_call_id;
 
@@ -37,6 +40,7 @@ struct VoxaShim {
     int camera_enabled;
     int video_enabled;
     int is_registrar;
+    int ice_enabled;
 
     pjsua_call_id last_state_call_id;
     int last_state_phase;
@@ -761,6 +765,61 @@ static pj_str_t resolve_call_peer(const VoxaShim *shim,
     return pj_str(out);
 }
 
+static void voxa_on_call_sdp_created(pjsua_call_id call_id,
+                                     pjmedia_sdp_session *sdp,
+                                     pj_pool_t *pool,
+                                     const pjmedia_sdp_session *rem_sdp) {
+    unsigned i;
+
+    PJ_UNUSED_ARG(call_id);
+    PJ_UNUSED_ARG(pool);
+    PJ_UNUSED_ARG(rem_sdp);
+    if (sdp == NULL) {
+        return;
+    }
+
+    /* Trim redundant SDP fields to keep UDP INVITEs below PJSIP's 1300 B TCP threshold. */
+    sdp->name = pj_str("-");
+    pjmedia_sdp_attr_remove_all(&sdp->attr_count, sdp->attr, "X-nat");
+    sdp->bandw_count = 0;
+
+    for (i = 0; i < sdp->media_count; ++i) {
+        pjmedia_sdp_media *m = sdp->media[i];
+
+        pjmedia_sdp_attr_remove_all(&m->attr_count, m->attr, "ssrc");
+        pjmedia_sdp_attr_remove_all(&m->attr_count, m->attr, "sendrecv");
+        if (pj_stricmp2(&m->desc.media, "audio") == 0) {
+            m->bandw_count = 0;
+        }
+        if (g_shim == NULL || !g_shim->ice_enabled) {
+            pjmedia_sdp_attr_remove_all(&m->attr_count, m->attr, "rtcp");
+        }
+    }
+
+    if (sdp->conn == NULL && sdp->media_count > 1 && sdp->media[0]->conn != NULL) {
+        const pjmedia_sdp_conn *first = sdp->media[0]->conn;
+        int same = 1;
+
+        for (i = 1; i < sdp->media_count; ++i) {
+            const pjmedia_sdp_conn *c = sdp->media[i]->conn;
+
+            if (c == NULL ||
+                pj_strcmp(&c->net_type, &first->net_type) != 0 ||
+                pj_strcmp(&c->addr_type, &first->addr_type) != 0 ||
+                pj_strcmp(&c->addr, &first->addr) != 0) {
+                same = 0;
+                break;
+            }
+        }
+        if (same) {
+            sdp->conn = sdp->media[0]->conn;
+            for (i = 0; i < sdp->media_count; ++i) {
+                sdp->media[i]->conn = NULL;
+            }
+        }
+    }
+}
+
 static void emit_call_state_once(VoxaShim *shim, const pjsua_call_info *ci,
                                  int phase) {
     char peer_buf[512];
@@ -1118,6 +1177,7 @@ int voxa_shim_init(
     shim->on_frame = on_frame;
     shim->user_data = user_data;
     shim->transport_id = PJSUA_INVALID_ID;
+    shim->tcp_transport_id = PJSUA_INVALID_ID;
     shim->acc_id = PJSUA_INVALID_ID;
     shim->active_call_id = PJSUA_INVALID_ID;
     shim->local_rend_id = PJMEDIA_VID_INVALID_DEV;
@@ -1127,6 +1187,7 @@ int voxa_shim_init(
     shim->camera_enabled = 1;
     shim->video_enabled = cfg->video_enabled ? 1 : 0;
     shim->is_registrar = cfg->is_registrar ? 1 : 0;
+    shim->ice_enabled = cfg->ice_enabled ? 1 : 0;
     shim->last_state_call_id = PJSUA_INVALID_ID;
     shim->last_state_phase = -1;
     shim->last_state_has_video = -1;
@@ -1147,10 +1208,13 @@ int voxa_shim_init(
     ua_cfg.thread_cnt = 0;
     ua_cfg.max_calls = VOXA_MAX_CALLS;
     ua_cfg.user_agent = pj_str("Voxa/0.1");
+    ua_cfg.use_timer = PJSUA_SIP_TIMER_INACTIVE;
+    ua_cfg.require_100rel = PJSUA_100REL_NOT_USED;
     ua_cfg.cb.on_reg_state2 = &voxa_on_reg_state2;
     ua_cfg.cb.on_incoming_call = &voxa_on_incoming_call;
     ua_cfg.cb.on_call_state = &voxa_on_call_state;
     ua_cfg.cb.on_call_media_state = &voxa_on_call_media_state;
+    ua_cfg.cb.on_call_sdp_created = &voxa_on_call_sdp_created;
     ua_cfg.cb.on_pager = &voxa_on_pager;
     ua_cfg.cb.on_pager_status = &voxa_on_pager_status;
     if (cfg->stun_server != NULL && cfg->stun_server[0] != '\0') {
@@ -1169,6 +1233,13 @@ int voxa_shim_init(
     }
     pjsip_cfg()->endpt.allow_port_in_fromto_hdr =
         shim->is_registrar ? PJ_FALSE : PJ_TRUE;
+    pjsip_cfg()->endpt.use_compact_form = PJ_TRUE;
+    {
+        pj_bool_t has_te = PJ_FALSE;
+        pjmedia_endpt_set_flag(pjsua_get_pjmedia_endpt(),
+                               PJMEDIA_ENDPT_HAS_TELEPHONE_EVENT_FLAG,
+                               &has_te);
+    }
 
     status = pjmedia_vid_register_factory(&voxa_vid_factory_create, NULL);
     if (status != PJ_SUCCESS) {
@@ -1238,16 +1309,29 @@ int voxa_shim_init(
         }
     }
 
-    /* Codec priorities: Opus for audio, H264 (VideoToolbox/OpenH264) before VP8 for video. */
+    /* Codec priorities: keep only Opus/PCMU/PCMA to shrink UDP SDP; H264 before VP8 for video. */
     {
         pj_str_t opus = pj_str("opus/48000/2");
         pj_str_t pcmu = pj_str("PCMU/8000/1");
         pj_str_t pcma = pj_str("PCMA/8000/1");
         pj_str_t vp8 = pj_str("VP8");
         pj_str_t h264 = pj_str("H264");
+        pjsua_codec_info aud_codecs[32];
+        unsigned aud_codec_cnt = 32;
         pjsua_codec_info vid_codecs[16];
         unsigned vid_codec_cnt = 16;
         unsigned idx;
+
+        if (pjsua_enum_codecs(aud_codecs, &aud_codec_cnt) == PJ_SUCCESS) {
+            for (idx = 0; idx < aud_codec_cnt; ++idx) {
+                pj_str_t *id = &aud_codecs[idx].codec_id;
+                if (pj_stricmp(id, &opus) != 0 &&
+                    pj_stricmp(id, &pcmu) != 0 &&
+                    pj_stricmp(id, &pcma) != 0) {
+                    pjsua_codec_set_priority(id, PJMEDIA_CODEC_PRIO_DISABLED);
+                }
+            }
+        }
 
         pjsua_codec_set_priority(&pcmu, PJMEDIA_CODEC_PRIO_NORMAL);
         pjsua_codec_set_priority(&pcma, PJMEDIA_CODEC_PRIO_NORMAL);
@@ -1288,6 +1372,31 @@ int voxa_shim_init(
         actual_port = cfg->bind_port;
     }
 
+    /* Enable TCP transport so PJSIP can auto-switch large requests (>= 1300 B). */
+    {
+        pjsua_transport_config tcp_cfg;
+        pjsua_transport_id tcp_id = PJSUA_INVALID_ID;
+        pj_status_t tcp_status;
+
+        pjsua_transport_config_default(&tcp_cfg);
+        tcp_cfg.port = actual_port;
+        tcp_cfg.bound_addr = pj_str("0.0.0.0");
+        tcp_status = pjsua_transport_create(PJSIP_TRANSPORT_TCP, &tcp_cfg,
+                                            &tcp_id);
+        if (tcp_status != PJ_SUCCESS) {
+            tcp_cfg.port = 0;
+            tcp_status = pjsua_transport_create(PJSIP_TRANSPORT_TCP, &tcp_cfg,
+                                                &tcp_id);
+        }
+        if (tcp_status == PJ_SUCCESS) {
+            shim->tcp_transport_id = tcp_id;
+        } else {
+            PJ_LOG(2, ("voxa-pjsip",
+                       "Unable to create TCP SIP transport (status=%d); "
+                       "continuing with UDP only", tcp_status));
+        }
+    }
+
     if (cfg->is_registrar) {
         domain = cfg->domain != NULL ? cfg->domain : "";
         username = cfg->username != NULL ? cfg->username : "";
@@ -1303,7 +1412,6 @@ int voxa_shim_init(
 
         pjsua_acc_config_default(&acc_cfg);
         acc_cfg.id = pj_str(acc_id_uri);
-        acc_cfg.transport_id = transport_id;
         snprintf(reg_uri, sizeof(reg_uri), "sip:%s", domain_part);
         acc_cfg.reg_uri = pj_str(reg_uri);
         acc_cfg.cred_count = 1;
@@ -1373,6 +1481,7 @@ int voxa_shim_init(
             format_name_addr(acc_id_uri, sizeof(acc_id_uri),
                              cfg->display_name, local_uri);
             acc_cfg.id = pj_str(acc_id_uri);
+            acc_cfg.transport_id = PJSUA_INVALID_ID;
             acc_cfg.vid_cap_dev = shim->cap_dev_id;
             acc_cfg.vid_rend_dev = shim->remote_rend_id;
             acc_cfg.vid_in_auto_show = PJ_TRUE;
@@ -1454,6 +1563,7 @@ int voxa_shim_dial(
     pjsua_call_setting_default(&opt);
     opt.aud_cnt = 1;
     opt.vid_cnt = effective_video ? 1 : 0;
+    opt.txt_cnt = 0;
 
     target = pj_str((char *)target_uri);
     shim->mic_muted = 0;
@@ -1531,6 +1641,7 @@ int voxa_shim_accept(
     pjsua_call_setting_default(&opt);
     opt.aud_cnt = 1;
     opt.vid_cnt = effective_video ? 1 : 0;
+    opt.txt_cnt = 0;
 
     status = pjsua_call_answer2(shim->active_call_id, &opt, 200, NULL, NULL);
     if (status != PJ_SUCCESS) {
