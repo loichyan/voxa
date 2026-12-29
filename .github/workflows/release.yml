@@ -360,6 +360,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           path: release-assets
@@ -380,7 +382,7 @@ jobs:
               voxa-windows-x86_64.zip \
               SHA256SUMS.txt
           else
-            gh release create "$TAG" --generate-notes \
+            gh release create "$TAG" --verify-tag --generate-notes \
               voxa-linux-x86_64.tar.gz \
               voxa-macos-arm64.zip \
               voxa-windows-x86_64.zip \
