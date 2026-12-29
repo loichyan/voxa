@@ -101,6 +101,7 @@ struct CallbackContext {
     remote_video: Arc<FrameSlot>,
     video_enabled: bool,
     incoming_offer_has_video: AtomicBool,
+    call_active: AtomicBool,
     mic_muted: AtomicBool,
     camera_enabled: AtomicBool,
     video_gate: Mutex<VideoGate>,
@@ -235,6 +236,7 @@ fn actor_thread(
         remote_video: Arc::clone(&remote_video),
         video_enabled: config.media.video_enabled,
         incoming_offer_has_video: AtomicBool::new(false),
+        call_active: AtomicBool::new(false),
         mic_muted: AtomicBool::new(false),
         camera_enabled: AtomicBool::new(true),
         video_gate: Mutex::new(VideoGate::default()),
@@ -347,6 +349,9 @@ fn dispatch_command(shim: *mut ffi::VoxaShim, context: &CallbackContext, command
                 Ok(target) => target,
                 Err(detail) => {
                     report_command_error(context, "dial", detail);
+                    if !context.call_active.load(Ordering::Acquire) {
+                        try_send_event(context, SipEvent::CallStateChanged(None));
+                    }
                     return;
                 }
             };
@@ -550,6 +555,7 @@ unsafe extern "C" fn voxa_on_event(
         }
         ffi::VOXA_EV_INCOMING_CALL => {
             let offer_has_video = flag_a != 0;
+            context.call_active.store(true, Ordering::Release);
             context
                 .incoming_offer_has_video
                 .store(offer_has_video, Ordering::Release);
@@ -566,6 +572,7 @@ unsafe extern "C" fn voxa_on_event(
         }
         ffi::VOXA_EV_CALL_STATE => {
             let event = if code == ffi::VOXA_CALL_IDLE {
+                context.call_active.store(false, Ordering::Release);
                 context.apply_video_gate(VideoGate::default());
                 SipEvent::CallStateChanged(None)
             } else {
@@ -575,6 +582,7 @@ unsafe extern "C" fn voxa_on_event(
                     ffi::VOXA_CALL_CONFIRMED => CallPhase::Confirmed,
                     _ => return,
                 };
+                context.call_active.store(true, Ordering::Release);
                 let direction = if flag_b != 0 {
                     CallDirection::Outgoing
                 } else {
@@ -604,6 +612,7 @@ unsafe extern "C" fn voxa_on_event(
             try_send_event(context, event);
         }
         ffi::VOXA_EV_CALL_ENDED => {
+            context.call_active.store(false, Ordering::Release);
             context
                 .incoming_offer_has_video
                 .store(false, Ordering::Release);

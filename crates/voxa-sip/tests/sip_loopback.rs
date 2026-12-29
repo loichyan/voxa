@@ -664,3 +664,40 @@ fn mute_and_camera_state_reset_for_next_call() {
     assert!(local_seq > 0);
     assert!(remote_seq > 0);
 }
+
+#[test]
+fn failed_dial_and_idle_hangup_emit_idle_call_state() {
+    let engine = PjsipEngine::start(test_config(free_udp_port())).expect("start engine");
+
+    engine
+        .send(SipCommand::Dial {
+            target_uri: "not-a-valid-sip-uri".to_string(),
+            with_video: false,
+        })
+        .expect("send invalid dial");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut saw_error = false;
+    let mut saw_idle = false;
+    while !(saw_error && saw_idle) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for dial failure reset (saw_error={saw_error}, saw_idle={saw_idle})"
+        );
+        if let Some(event) = engine.recv_event_timeout(remaining.min(Duration::from_millis(100))) {
+            match event {
+                SipEvent::EngineError(_) => saw_error = true,
+                SipEvent::CallStateChanged(None) => saw_idle = true,
+                _ => {}
+            }
+        }
+    }
+
+    engine
+        .send(SipCommand::HangupOrReject)
+        .expect("send idle hangup");
+    wait_event(&engine, Duration::from_secs(5), |event| {
+        matches!(event, SipEvent::CallStateChanged(None))
+    });
+}

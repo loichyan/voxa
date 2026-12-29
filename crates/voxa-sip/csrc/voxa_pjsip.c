@@ -765,6 +765,13 @@ static pj_str_t resolve_call_peer(const VoxaShim *shim,
     return pj_str(out);
 }
 
+static void emit_call_idle(VoxaShim *shim) {
+    pj_str_t empty = { NULL, 0 };
+
+    emit_event_pjstr(shim, VOXA_EV_CALL_STATE, VOXA_CALL_IDLE, 0, 0,
+                     &empty, &empty);
+}
+
 static void voxa_on_call_sdp_created(pjsua_call_id call_id,
                                      pjmedia_sdp_session *sdp,
                                      pj_pool_t *pool,
@@ -1551,6 +1558,9 @@ int voxa_shim_dial(
     int effective_video;
 
     if (shim == NULL || target_uri == NULL || target_uri[0] == '\0') {
+        if (shim != NULL && shim->active_call_id == PJSUA_INVALID_ID) {
+            emit_call_idle(shim);
+        }
         set_error(err_buf, err_cap, "invalid dial target");
         return -1;
     }
@@ -1576,6 +1586,7 @@ int voxa_shim_dial(
     status = pjsua_call_make_call(shim->acc_id, &target, &opt, NULL, NULL,
                                   &call_id);
     if (status != PJ_SUCCESS) {
+        emit_call_idle(shim);
         set_status_error(err_buf, err_cap, "making call failed", status);
         return -1;
     }
@@ -1663,6 +1674,7 @@ int voxa_shim_hangup_or_reject(
         return -1;
     }
     if (shim->active_call_id == PJSUA_INVALID_ID) {
+        emit_call_idle(shim);
         return 0;
     }
     status = pjsua_call_hangup(shim->active_call_id, 0, NULL, NULL);
