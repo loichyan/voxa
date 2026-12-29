@@ -10,10 +10,21 @@ use crate::frame::FrameSlot;
 
 // === Configuration ===
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SipTransport {
+    #[default]
+    Auto,
+    Udp,
+    Tcp,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     pub display_name: String,
     pub bind_port: u16,
+    #[serde(default)]
+    pub transport: SipTransport,
     pub account: AccountConfig,
     pub media: MediaConfig,
     pub nat: NatConfig,
@@ -24,22 +35,62 @@ impl Default for Config {
         Self {
             display_name: "voxa-user".to_string(),
             bind_port: 5060,
-            account: AccountConfig::Direct,
+            transport: SipTransport::Auto,
+            account: AccountConfig::default(),
             media: MediaConfig::default(),
             nat: NatConfig::default(),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
-pub enum AccountConfig {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountMode {
+    #[default]
     Direct,
-    Registrar {
-        domain: String,
-        username: String,
-        password: String,
-    },
+    Registrar,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AccountConfig {
+    #[serde(default)]
+    pub mode: AccountMode,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub domain: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub password: String,
+}
+
+impl AccountConfig {
+    pub fn direct() -> Self {
+        Self::default()
+    }
+
+    pub fn registrar(
+        domain: impl Into<String>,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Self {
+        Self {
+            mode: AccountMode::Registrar,
+            domain: domain.into(),
+            username: username.into(),
+            password: password.into(),
+        }
+    }
+
+    pub fn is_registrar(&self) -> bool {
+        self.mode == AccountMode::Registrar
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactEntry {
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +277,11 @@ pub enum UiIntent {
     OpenSettings,
     CloseSettings,
     SelectPeer(String),
+    AddPeer {
+        target: String,
+        name: Option<String>,
+    },
+    RemovePeer(String),
     Dial { target: String, with_video: bool },
     AcceptIncoming { with_video: bool },
     HangupOrReject,

@@ -4,18 +4,21 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use tempfile::tempdir;
-use voxa_core::config::{load_config, resolve_config_path, save_config_atomic, validate_config};
-use voxa_core::{AccountConfig, Config, ConfigError, ConfigLoadOutcome, MediaConfig, NatConfig};
+use voxa_core::config::{
+    contacts_path_for_config, load_config, load_contacts, resolve_config_path, save_config_atomic,
+    save_contacts_atomic, validate_config,
+};
+use voxa_core::{
+    AccountConfig, Config, ConfigError, ConfigLoadOutcome, ContactEntry, MediaConfig, NatConfig,
+    SipTransport,
+};
 
 fn registrar_config() -> Config {
     Config {
         display_name: "Alice".to_string(),
         bind_port: 5062,
-        account: AccountConfig::Registrar {
-            domain: "pbx.example.com".to_string(),
-            username: "alice".to_string(),
-            password: "secret".to_string(),
-        },
+        transport: SipTransport::Tcp,
+        account: AccountConfig::registrar("pbx.example.com", "alice", "secret"),
         media: MediaConfig {
             null_audio: true,
             colorbar_video: false,
@@ -112,43 +115,27 @@ fn invalid_configuration_values_return_validation() {
             ..Config::default()
         },
         Config {
-            account: AccountConfig::Registrar {
-                domain: " ".to_string(),
-                username: "alice".to_string(),
-                password: "secret".to_string(),
-            },
+            account: AccountConfig::registrar(" ", "alice", "secret"),
             ..Config::default()
         },
         Config {
-            account: AccountConfig::Registrar {
-                domain: "pbx.example.com".to_string(),
-                username: " ".to_string(),
-                password: "secret".to_string(),
-            },
+            account: AccountConfig::registrar("pbx.example.com", " ", "secret"),
             ..Config::default()
         },
         Config {
-            account: AccountConfig::Registrar {
-                domain: "pbx.example.com".to_string(),
-                username: "alice".to_string(),
-                password: "\t".to_string(),
-            },
+            account: AccountConfig::registrar("pbx.example.com", "alice", "\t"),
             ..Config::default()
         },
         Config {
-            account: AccountConfig::Registrar {
-                domain: "sip:pbx.example.com".to_string(),
-                username: "alice".to_string(),
-                password: "secret".to_string(),
-            },
+            account: AccountConfig::registrar("sip:pbx.example.com", "alice", "secret"),
             ..Config::default()
         },
         Config {
-            account: AccountConfig::Registrar {
-                domain: "pbx example.com".to_string(),
-                username: "alice".to_string(),
-                password: "secret".to_string(),
-            },
+            account: AccountConfig::registrar("pbx example.com", "alice", "secret"),
+            ..Config::default()
+        },
+        Config {
+            account: AccountConfig::registrar("pbx.example.com;transport=tcp", "alice", "secret"),
             ..Config::default()
         },
         Config {
@@ -244,4 +231,102 @@ ice_enabled = false
     let error = load_config(&path).unwrap_err();
     assert!(matches!(error, ConfigError::Validation(_)));
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
+}
+
+#[test]
+fn legacy_config_defaults_transport_and_direct_preserves_registrar_fields() {
+    let dir = tempdir().unwrap();
+    let legacy_path = dir.path().join("legacy.toml");
+    fs::write(
+        &legacy_path,
+        r#"
+display_name = "alice"
+bind_port = 5061
+
+[account]
+mode = "direct"
+
+[media]
+null_audio = false
+colorbar_video = false
+video_enabled = true
+
+[nat]
+ice_enabled = false
+"#,
+    )
+    .unwrap();
+    let loaded = match load_config(&legacy_path).unwrap() {
+        ConfigLoadOutcome::Loaded(cfg) => cfg,
+        ConfigLoadOutcome::NeedsOnboarding { .. } => panic!("expected loaded config"),
+    };
+    assert_eq!(loaded.transport, SipTransport::Auto);
+    assert!(!loaded.account.is_registrar());
+
+    let preserved = Config {
+        account: AccountConfig {
+            mode: voxa_core::AccountMode::Direct,
+            domain: "pbx.example.com".to_string(),
+            username: "1001".to_string(),
+            password: "secret".to_string(),
+        },
+        ..Config::default()
+    };
+    let roundtrip_path = dir.path().join("preserved.toml");
+    save_config_atomic(&roundtrip_path, &preserved).unwrap();
+    assert_eq!(
+        load_config(&roundtrip_path).unwrap(),
+        ConfigLoadOutcome::Loaded(preserved)
+    );
+}
+
+#[test]
+fn contacts_path_and_roundtrip_preserve_permissions_and_dedup() {
+    assert_eq!(
+        contacts_path_for_config(Path::new("/tmp/voxa/config.toml")),
+        Path::new("/tmp/voxa/contacts.toml")
+    );
+    assert_eq!(
+        contacts_path_for_config(Path::new("/tmp/voxa/alice.toml")),
+        Path::new("/tmp/voxa/alice.contacts.toml")
+    );
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("contacts.toml");
+    assert!(load_contacts(&path).unwrap().is_empty());
+
+    let entries = vec![
+        ContactEntry {
+            uri: "sip:1002@PBX".to_string(),
+            name: Some("  Bob  ".to_string()),
+        },
+        ContactEntry {
+            uri: "sip:1002@pbx:5060;transport=tcp".to_string(),
+            name: Some("Dup".to_string()),
+        },
+        ContactEntry {
+            uri: "sip:172.30.0.10:5062".to_string(),
+            name: Some("Bad\nName".to_string()),
+        },
+    ];
+    save_contacts_atomic(&path, &entries).unwrap();
+    #[cfg(unix)]
+    {
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    assert_eq!(
+        load_contacts(&path).unwrap(),
+        vec![
+            ContactEntry {
+                uri: "sip:1002@pbx:5060".to_string(),
+                name: Some("Bob".to_string()),
+            },
+            ContactEntry {
+                uri: "sip:172.30.0.10:5062".to_string(),
+                name: None,
+            },
+        ]
+    );
 }

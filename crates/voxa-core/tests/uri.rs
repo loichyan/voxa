@@ -6,13 +6,9 @@ use voxa_core::{AccountConfig, Config, ConfigError};
 
 fn config(registrar: bool) -> Config {
     let account = if registrar {
-        AccountConfig::Registrar {
-            domain: "Example.COM".to_string(),
-            username: "alice".to_string(),
-            password: "secret".to_string(),
-        }
+        AccountConfig::registrar("Example.COM", "alice", "secret")
     } else {
-        AccountConfig::Direct
+        AccountConfig::direct()
     };
     Config {
         account,
@@ -45,8 +41,31 @@ fn normalize_target_uri_accepts_and_canonicalizes_targets() {
         ("sip:USER@Host:1", false, "sip:USER@host:1"),
         ("sip:USER@Host:65535", false, "sip:USER@host:65535"),
         ("1001", true, "sip:1001@example.com"),
+        ("sip:1001", true, "sip:1001@example.com"),
+        ("sip:1001;transport=tcp", true, "sip:1001@example.com;transport=tcp"),
+        ("1001;TRANSPORT=TCP", true, "sip:1001@example.com;transport=tcp"),
         ("Alice", true, "sip:Alice@example.com"),
+        ("sip:Alice", true, "sip:Alice@example.com"),
         ("sip:1001@PBX", true, "sip:1001@pbx"),
+        ("192.168.1.10", false, "sip:192.168.1.10"),
+        ("192.168.1.10", true, "sip:192.168.1.10"),
+        (
+            "sip:172.30.0.233:5061;TRANSPORT=TCP",
+            false,
+            "sip:172.30.0.233:5061;transport=tcp",
+        ),
+        (
+            "sip:172.30.0.233:5060;transport=udp",
+            false,
+            "sip:172.30.0.233;transport=udp",
+        ),
+        (
+            "sip:alice@[2001:DB8::1]:5060;transport=udp",
+            false,
+            "sip:alice@[2001:db8::1];transport=udp",
+        ),
+        ("sip:localhost", false, "sip:localhost"),
+        ("sip:pbx.example.com", false, "sip:pbx.example.com"),
     ];
 
     for &(input, registrar, expected) in cases {
@@ -80,6 +99,13 @@ fn normalize_target_uri_rejects_invalid_targets() {
         "sip:alice@[2001:db8::1",
         "sip:alice@[2001:db8::1]x",
         "sip:alice@[::1]:",
+        "sip:1001:5060",
+        "sip:alice@1001",
+        "sip:1001@pbx;transport=tls",
+        "sip:1001@pbx;foo=bar",
+        "sip:1001@pbx;transport=tcp;transport=udp",
+        "sip:1001@pbx;",
+        "sip:1001@pbx?header=1",
     ];
 
     for input in invalid {
@@ -95,8 +121,13 @@ fn normalize_target_uri_rejects_invalid_targets() {
         );
     }
 
-    let bare_direct = normalize_target_uri("1001", &config(false));
-    assert!(matches!(bare_direct, Err(ConfigError::Validation(_))));
+    for bare in ["1001", "sip:1001", "sip:1001;transport=tcp"] {
+        let bare_direct = normalize_target_uri(bare, &config(false));
+        assert!(
+            matches!(bare_direct, Err(ConfigError::Validation(_))),
+            "direct bare={bare:?} returned {bare_direct:?}"
+        );
+    }
 }
 
 #[test]

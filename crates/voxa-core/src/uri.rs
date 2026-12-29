@@ -1,4 +1,6 @@
-use crate::contracts::{AccountConfig, Config, ConfigError};
+use std::net::Ipv4Addr;
+
+use crate::contracts::{AccountMode, Config, ConfigError};
 
 const DEFAULT_SIP_PORT: &str = "5060";
 
@@ -17,25 +19,45 @@ pub fn normalize_target_uri(input: &str, cfg: &Config) -> Result<String, ConfigE
     if lowered.starts_with("sips:") {
         return Err(invalid("SIPS/TLS targets are not supported"));
     }
-    if lowered.starts_with("sip:") {
-        return normalize_sip_uri(&trimmed[4..]);
-    }
-    if trimmed.contains('@') || trimmed.contains(':') {
-        return normalize_sip_uri(trimmed);
+    let (has_sip_scheme, after_scheme) = if lowered.starts_with("sip:") {
+        (true, &trimmed[4..])
+    } else {
+        (false, trimmed)
+    };
+    if after_scheme.contains('?') {
+        return Err(invalid("SIP target headers are not supported"));
     }
 
-    match &cfg.account {
-        AccountConfig::Registrar { domain, .. } => {
-            let domain = domain.trim().to_ascii_lowercase();
-            if domain.is_empty() {
-                return Err(invalid("registrar domain must not be empty"));
-            }
-            Ok(format!("sip:{trimmed}@{domain}"))
-        }
-        AccountConfig::Direct => Err(invalid(format!(
-            "cannot use bare target '{trimmed}' in direct mode"
-        ))),
+    let (core, transport_suffix) = match after_scheme.split_once(';') {
+        Some((core, params)) => (core, normalize_uri_params(params)?),
+        None => (after_scheme, ""),
+    };
+    if core.is_empty() {
+        return Err(invalid("SIP URI host must not be empty"));
     }
+
+    let base = if core.contains('@') || core.contains(':') || core.starts_with('[') {
+        normalize_sip_uri(core)?
+    } else if core.parse::<Ipv4Addr>().is_ok() {
+        format!("sip:{core}")
+    } else if has_sip_scheme && (core.contains('.') || core.eq_ignore_ascii_case("localhost")) {
+        format!("sip:{}", core.to_ascii_lowercase())
+    } else if cfg.account.mode == AccountMode::Registrar {
+        let domain = cfg.account.domain.trim();
+        if domain.is_empty() {
+            return Err(invalid("registrar domain must not be empty"));
+        }
+        let normalized_domain = normalize_host_port(domain)?;
+        format!("sip:{core}@{normalized_domain}")
+    } else if has_sip_scheme && !is_all_ascii_digits(core) {
+        format!("sip:{}", core.to_ascii_lowercase())
+    } else {
+        return Err(invalid(format!(
+            "cannot use bare target '{core}' in direct mode"
+        )));
+    };
+
+    Ok(format!("{base}{transport_suffix}"))
 }
 
 pub fn canonical_peer_key(uri: &str) -> String {
@@ -136,6 +158,41 @@ fn invalid(message: impl Into<String>) -> ConfigError {
     ConfigError::Validation(message.into())
 }
 
+fn normalize_uri_params(params: &str) -> Result<&'static str, ConfigError> {
+    if params.is_empty() {
+        return Err(invalid("SIP URI parameter must not be empty"));
+    }
+    let mut transport: Option<&'static str> = None;
+    for part in params.split(';') {
+        if part.is_empty() {
+            return Err(invalid("SIP URI parameter must not be empty"));
+        }
+        let Some((key, value)) = part.split_once('=') else {
+            return Err(invalid(format!("unsupported SIP URI parameter '{part}'")));
+        };
+        if !key.eq_ignore_ascii_case("transport") {
+            return Err(invalid(format!("unsupported SIP URI parameter '{key}'")));
+        }
+        if transport.is_some() {
+            return Err(invalid("duplicate SIP URI transport parameter"));
+        }
+        transport = Some(if value.eq_ignore_ascii_case("tcp") {
+            ";transport=tcp"
+        } else if value.eq_ignore_ascii_case("udp") {
+            ";transport=udp"
+        } else {
+            return Err(invalid(format!(
+                "unsupported SIP transport '{value}' (expected tcp or udp)"
+            )));
+        });
+    }
+    Ok(transport.unwrap_or(""))
+}
+
+fn is_all_ascii_digits(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+}
+
 fn normalize_sip_uri(rest: &str) -> Result<String, ConfigError> {
     if rest.is_empty() {
         return Err(invalid("SIP URI host must not be empty"));
@@ -203,7 +260,11 @@ fn normalize_host_port(hostport: &str) -> Result<String, ConfigError> {
         }
         None => (hostport, None),
     };
-    if host.is_empty() || has_space_or_control(host) || host.contains(['[', ']']) {
+    if host.is_empty()
+        || has_space_or_control(host)
+        || host.contains(['[', ']'])
+        || is_all_ascii_digits(host)
+    {
         return Err(invalid("SIP URI host is invalid"));
     }
 

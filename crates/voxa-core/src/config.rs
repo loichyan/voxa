@@ -1,11 +1,22 @@
+use std::collections::HashSet;
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::contracts::{AccountConfig, Config, ConfigError, ConfigLoadOutcome};
+use serde::{Deserialize, Serialize};
+
+use crate::contracts::{AccountMode, Config, ConfigError, ConfigLoadOutcome, ContactEntry};
+use crate::uri::canonical_peer_key;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct ContactsFile {
+    #[serde(default)]
+    contacts: Vec<ContactEntry>,
+}
 
 #[cfg(target_os = "windows")]
 pub fn default_config_path() -> Result<PathBuf, ConfigError> {
@@ -105,6 +116,17 @@ pub fn resolve_config_path(cli_override: Option<&Path>) -> Result<PathBuf, Confi
     }
 }
 
+pub fn contacts_path_for_config(config_path: &Path) -> PathBuf {
+    let parent = config_path.parent().unwrap_or_else(|| Path::new(""));
+    if config_path.file_name() == Some(OsStr::new("config.toml")) {
+        return parent.join("contacts.toml");
+    }
+    match config_path.file_stem().and_then(OsStr::to_str) {
+        Some(stem) if !stem.is_empty() => parent.join(format!("{stem}.contacts.toml")),
+        _ => parent.join("contacts.toml"),
+    }
+}
+
 pub fn validate_config(cfg: &Config) -> Result<(), ConfigError> {
     if cfg.display_name.trim().is_empty() {
         return Err(ConfigError::Validation(
@@ -122,12 +144,10 @@ pub fn validate_config(cfg: &Config) -> Result<(), ConfigError> {
         ));
     }
 
-    if let AccountConfig::Registrar {
-        domain,
-        username,
-        password,
-    } = &cfg.account
-    {
+    if cfg.account.mode == AccountMode::Registrar {
+        let domain = &cfg.account.domain;
+        let username = &cfg.account.username;
+        let password = &cfg.account.password;
         if domain.trim().is_empty() {
             return Err(ConfigError::Validation(
                 "registrar domain must not be empty".to_string(),
@@ -143,9 +163,13 @@ pub fn validate_config(cfg: &Config) -> Result<(), ConfigError> {
                 "registrar password must not be empty".to_string(),
             ));
         }
-        if domain.chars().any(char::is_whitespace) {
+        if domain
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == ';')
+        {
             return Err(ConfigError::Validation(
-                "registrar domain must not contain whitespace".to_string(),
+                "registrar domain must not contain whitespace, control characters, or ';'"
+                    .to_string(),
             ));
         }
         let lowered = domain.to_ascii_lowercase();
@@ -197,7 +221,60 @@ pub fn save_config_atomic(path: &Path, cfg: &Config) -> Result<(), ConfigError> 
         path: path.to_path_buf(),
         message: error.to_string(),
     })?;
+    write_atomic_private(path, ".voxa-config.", &serialized)
+}
 
+pub fn load_contacts(path: &Path) -> Result<Vec<ContactEntry>, ConfigError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(source) => {
+            return Err(ConfigError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+
+    let text = String::from_utf8(bytes).map_err(|error| ConfigError::Parse {
+        path: path.to_path_buf(),
+        message: format!("contacts file is not valid UTF-8: {error}"),
+    })?;
+    let parsed: ContactsFile = toml::from_str(&text).map_err(|error| ConfigError::Parse {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })?;
+
+    let mut seen = HashSet::new();
+    let mut contacts = Vec::new();
+    for entry in parsed.contacts {
+        let uri = canonical_peer_key(&entry.uri);
+        if uri.is_empty() || !seen.insert(uri.clone()) {
+            continue;
+        }
+        let name = entry
+            .name
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty() && !value.chars().any(char::is_control));
+        contacts.push(ContactEntry { uri, name });
+    }
+    Ok(contacts)
+}
+
+pub fn save_contacts_atomic(path: &Path, contacts: &[ContactEntry]) -> Result<(), ConfigError> {
+    let file = ContactsFile {
+        contacts: contacts.to_vec(),
+    };
+    let serialized = toml::to_string_pretty(&file).map_err(|error| ConfigError::Parse {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })?;
+    write_atomic_private(path, ".voxa-contacts.", &serialized)
+}
+
+fn write_atomic_private(path: &Path, temp_prefix: &str, contents: &str) -> Result<(), ConfigError> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -208,7 +285,7 @@ pub fn save_config_atomic(path: &Path, cfg: &Config) -> Result<(), ConfigError> 
     })?;
 
     let mut temp = tempfile::Builder::new()
-        .prefix(".voxa-config.")
+        .prefix(temp_prefix)
         .suffix(".tmp")
         .tempfile_in(parent)
         .map_err(|source| ConfigError::Io {
@@ -217,7 +294,7 @@ pub fn save_config_atomic(path: &Path, cfg: &Config) -> Result<(), ConfigError> 
         })?;
 
     let write_result = (|| -> io::Result<()> {
-        temp.write_all(serialized.as_bytes())?;
+        temp.write_all(contents.as_bytes())?;
         #[cfg(unix)]
         {
             let file = temp.as_file();
@@ -225,7 +302,7 @@ pub fn save_config_atomic(path: &Path, cfg: &Config) -> Result<(), ConfigError> 
             let mode = file.metadata()?.permissions().mode() & 0o777;
             if mode != 0o600 {
                 return Err(io::Error::other(format!(
-                    "temporary config permissions are {mode:o}, expected 600"
+                    "temporary file permissions are {mode:o}, expected 600"
                 )));
             }
         }

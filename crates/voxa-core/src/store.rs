@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::contracts::{
-    AccountConfig, ActiveCall, CallDirection, CallPhase, ChatMessage, ChatSender, Config,
-    RegistrationState, SessionSnapshot, SipCommand, SipEvent, UiIntent,
+    AccountMode, ActiveCall, CallDirection, CallPhase, ChatMessage, ChatSender, Config,
+    ContactEntry, RegistrationState, SessionSnapshot, SipCommand, SipEvent, UiIntent,
 };
 use crate::uri::{canonical_peer_key, normalize_target_uri, parse_peer_display_name};
 
@@ -21,19 +21,50 @@ pub struct SessionStore {
 
 impl SessionStore {
     pub fn new(config: Config, local_uri: String) -> Self {
+        Self::with_contacts(config, local_uri, Vec::new())
+    }
+
+    pub fn with_contacts(config: Config, local_uri: String, contacts: Vec<ContactEntry>) -> Self {
         let registration = initial_registration(&config);
+        let mut peers = Vec::new();
+        let mut peer_names = BTreeMap::new();
+        for entry in contacts {
+            let uri = canonical_peer_key(&entry.uri);
+            if uri.is_empty() || peers.iter().any(|existing| existing == &uri) {
+                continue;
+            }
+            peers.push(uri.clone());
+            if let Some(name) = entry
+                .name
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty() && !value.chars().any(char::is_control))
+            {
+                peer_names.insert(uri, name);
+            }
+        }
+        let selected_peer = peers.first().cloned();
         Self {
             config,
             local_uri,
             registration,
             active_call: None,
-            selected_peer: None,
-            peers: Vec::new(),
-            peer_names: BTreeMap::new(),
+            selected_peer,
+            peers,
+            peer_names,
             conversations: BTreeMap::new(),
             next_message_id: 1,
             status_banner: None,
         }
+    }
+
+    pub fn contacts(&self) -> Vec<ContactEntry> {
+        self.peers
+            .iter()
+            .map(|uri| ContactEntry {
+                uri: uri.clone(),
+                name: self.peer_names.get(uri).cloned(),
+            })
+            .collect()
     }
 
     pub fn set_config_and_local_uri(&mut self, config: Config, local_uri: String) {
@@ -162,6 +193,47 @@ impl SessionStore {
                     }
                     Err(error) => {
                         self.status_banner = Some(error.to_string());
+                    }
+                }
+                Vec::new()
+            }
+            UiIntent::AddPeer { target, name } => {
+                let trimmed = target.trim();
+                let candidate = if trimmed.contains('<') && trimmed.contains('>') {
+                    canonical_peer_key(trimmed)
+                } else {
+                    trimmed.to_string()
+                };
+                match normalize_target_uri(&candidate, &self.config) {
+                    Ok(normalized) => {
+                        let peer = canonical_peer_key(&normalized);
+                        self.ensure_peer(&peer);
+                        if let Some(explicit_name) = name
+                            .map(|value| value.trim().to_string())
+                            .filter(|value| {
+                                !value.is_empty() && !value.chars().any(char::is_control)
+                            })
+                        {
+                            self.peer_names.insert(peer.clone(), explicit_name);
+                        } else {
+                            self.record_peer_name(&peer, trimmed);
+                        }
+                        self.selected_peer = Some(peer);
+                    }
+                    Err(error) => {
+                        self.status_banner = Some(error.to_string());
+                    }
+                }
+                Vec::new()
+            }
+            UiIntent::RemovePeer(target) => {
+                let peer = canonical_peer_key(target.trim());
+                if !peer.is_empty() {
+                    self.peers.retain(|existing| existing != &peer);
+                    self.peer_names.remove(&peer);
+                    self.conversations.remove(&peer);
+                    if self.selected_peer.as_deref() == Some(peer.as_str()) {
+                        self.selected_peer = self.peers.first().cloned();
                     }
                 }
                 Vec::new()
@@ -305,9 +377,9 @@ impl SessionStore {
 }
 
 fn initial_registration(config: &Config) -> RegistrationState {
-    match &config.account {
-        AccountConfig::Direct => RegistrationState::Disabled,
-        AccountConfig::Registrar { .. } => RegistrationState::Registering,
+    match config.account.mode {
+        AccountMode::Direct => RegistrationState::Disabled,
+        AccountMode::Registrar => RegistrationState::Registering,
     }
 }
 

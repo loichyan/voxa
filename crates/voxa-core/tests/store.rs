@@ -1,7 +1,7 @@
 use voxa_core::store::SessionStore;
 use voxa_core::{
-    AccountConfig, ActiveCall, CallDirection, CallPhase, ChatSender, Config, RegistrationState,
-    SipCommand, SipEvent, UiIntent,
+    AccountConfig, ActiveCall, CallDirection, CallPhase, ChatSender, Config, ContactEntry,
+    RegistrationState, SipCommand, SipEvent, UiIntent,
 };
 
 const LOCAL_URI: &str = "sip:local@127.0.0.1:5060";
@@ -12,11 +12,7 @@ fn direct_config() -> Config {
 
 fn registrar_config() -> Config {
     Config {
-        account: AccountConfig::Registrar {
-            domain: "Example.COM".to_string(),
-            username: "alice".to_string(),
-            password: "secret".to_string(),
-        },
+        account: AccountConfig::registrar("Example.COM", "alice", "secret"),
         ..Config::default()
     }
 }
@@ -558,4 +554,96 @@ fn incoming_audio_only_call_clamps_accept_video_and_ignores_camera_toggle() {
             .is_empty()
     );
     assert!(!store.snapshot().active_call.unwrap().camera_enabled);
+}
+
+#[test]
+fn contacts_load_add_and_remove_preserve_active_call() {
+    let mut store = SessionStore::with_contacts(
+        registrar_config(),
+        LOCAL_URI.to_string(),
+        vec![ContactEntry {
+            uri: "sip:1002@EXAMPLE.COM".to_string(),
+            name: Some("Bob".to_string()),
+        }],
+    );
+    assert_eq!(store.snapshot().peers, vec!["sip:1002@example.com:5060"]);
+    assert_eq!(
+        store.snapshot().selected_peer.as_deref(),
+        Some("sip:1002@example.com:5060")
+    );
+
+    assert!(
+        store
+            .apply_ui_intent(
+                UiIntent::AddPeer {
+                    target: "sip:1003;transport=tcp".to_string(),
+                    name: Some("Carol".to_string()),
+                },
+                400,
+            )
+            .is_empty()
+    );
+    assert_eq!(
+        store.contacts(),
+        vec![
+            ContactEntry {
+                uri: "sip:1002@example.com:5060".to_string(),
+                name: Some("Bob".to_string()),
+            },
+            ContactEntry {
+                uri: "sip:1003@example.com:5060".to_string(),
+                name: Some("Carol".to_string()),
+            },
+        ]
+    );
+    assert_eq!(
+        store.snapshot().selected_peer.as_deref(),
+        Some("sip:1003@example.com:5060")
+    );
+
+    assert!(
+        store
+            .apply_ui_intent(
+                UiIntent::AddPeer {
+                    target: "sip:1004@pbx:0".to_string(),
+                    name: None,
+                },
+                401,
+            )
+            .is_empty()
+    );
+    assert!(store.snapshot().status_banner.is_some());
+
+    store.apply_ui_intent(
+        UiIntent::SendChat {
+            target: "1003".to_string(),
+            markdown: "hi".to_string(),
+        },
+        402,
+    );
+    store.apply_sip_event(
+        SipEvent::IncomingCall {
+            peer_uri: "sip:1003@example.com".to_string(),
+            offer_has_video: false,
+        },
+        403,
+    );
+    assert!(
+        store
+            .apply_ui_intent(
+                UiIntent::RemovePeer("sip:1003@example.com:5060".to_string()),
+                404
+            )
+            .is_empty()
+    );
+
+    let snapshot = store.snapshot();
+    assert_eq!(snapshot.peers, vec!["sip:1002@example.com:5060"]);
+    assert!(!snapshot.peer_names.contains_key("sip:1003@example.com:5060"));
+    assert!(!snapshot.conversations.contains_key("sip:1003@example.com:5060"));
+    assert_eq!(
+        snapshot.selected_peer.as_deref(),
+        Some("sip:1002@example.com:5060")
+    );
+    assert!(snapshot.active_call.is_some());
 }
