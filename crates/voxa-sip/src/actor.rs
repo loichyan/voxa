@@ -7,8 +7,8 @@ use std::thread::{self, JoinHandle};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError, bounded, unbounded};
 use voxa_core::{
-    AccountConfig, ActiveCall, CallDirection, CallPhase, Config, FrameSlot, RegistrationState,
-    SipCommand, SipError, SipEvent,
+    AccountMode, ActiveCall, CallDirection, CallPhase, Config, FrameSlot, RegistrationState,
+    SipCommand, SipError, SipEvent, SipTransport,
 };
 
 use crate::ffi;
@@ -167,22 +167,20 @@ impl PreparedConfig {
     fn from_config(config: &Config) -> Result<Self, SipError> {
         let display_name =
             ffi::to_cstring("display_name", &config.display_name).map_err(SipError::InitFailed)?;
-        let (is_registrar, domain, username, password) = match &config.account {
-            AccountConfig::Direct => (
+        let (is_registrar, domain, username, password) = match config.account.mode {
+            AccountMode::Direct => (
                 0,
                 CString::default(),
                 CString::default(),
                 CString::default(),
             ),
-            AccountConfig::Registrar {
-                domain,
-                username,
-                password,
-            } => (
+            AccountMode::Registrar => (
                 1,
-                ffi::to_cstring("domain", domain).map_err(SipError::InitFailed)?,
-                ffi::to_cstring("username", username).map_err(SipError::InitFailed)?,
-                ffi::to_cstring("password", password).map_err(SipError::InitFailed)?,
+                ffi::to_cstring("domain", &config.account.domain).map_err(SipError::InitFailed)?,
+                ffi::to_cstring("username", &config.account.username)
+                    .map_err(SipError::InitFailed)?,
+                ffi::to_cstring("password", &config.account.password)
+                    .map_err(SipError::InitFailed)?,
             ),
         };
         let stun_server = match config.nat.stun_server.as_deref() {
@@ -203,9 +201,15 @@ impl PreparedConfig {
     }
 
     fn as_ffi(&self, config: &Config) -> ffi::VoxaShimConfig {
+        let transport_mode = match config.transport {
+            SipTransport::Auto => ffi::VOXA_TRANSPORT_AUTO,
+            SipTransport::Udp => ffi::VOXA_TRANSPORT_UDP,
+            SipTransport::Tcp => ffi::VOXA_TRANSPORT_TCP,
+        };
         ffi::VoxaShimConfig {
             display_name: self.display_name.as_ptr(),
             bind_port: config.bind_port,
+            transport_mode,
             is_registrar: self.is_registrar,
             domain: self.domain.as_ptr(),
             username: self.username.as_ptr(),

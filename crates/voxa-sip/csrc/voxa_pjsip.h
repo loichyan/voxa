@@ -40,9 +40,16 @@ enum {
     VOXA_SLOT_REMOTE = 1,
 };
 
+enum {
+    VOXA_TRANSPORT_AUTO = 0,
+    VOXA_TRANSPORT_UDP  = 1,
+    VOXA_TRANSPORT_TCP  = 2,
+};
+
 typedef struct VoxaShimConfig {
     const char *display_name;
     uint16_t bind_port;
+    int transport_mode;
     int is_registrar;
     const char *domain;
     const char *username;

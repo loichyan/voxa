@@ -22,6 +22,10 @@ pub(crate) const VOXA_CALL_CONFIRMED: c_int = 3;
 pub(crate) const VOXA_SLOT_LOCAL: c_int = 0;
 pub(crate) const VOXA_SLOT_REMOTE: c_int = 1;
 
+pub(crate) const VOXA_TRANSPORT_AUTO: c_int = 0;
+pub(crate) const VOXA_TRANSPORT_UDP: c_int = 1;
+pub(crate) const VOXA_TRANSPORT_TCP: c_int = 2;
+
 #[repr(C)]
 pub(crate) struct VoxaShim {
     _private: [u8; 0],
@@ -31,6 +35,7 @@ pub(crate) struct VoxaShim {
 pub(crate) struct VoxaShimConfig {
     pub display_name: *const c_char,
     pub bind_port: u16,
+    pub transport_mode: c_int,
     pub is_registrar: c_int,
     pub domain: *const c_char,
     pub username: *const c_char,

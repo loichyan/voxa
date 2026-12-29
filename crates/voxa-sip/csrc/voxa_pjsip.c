@@ -41,6 +41,11 @@ struct VoxaShim {
     int video_enabled;
     int is_registrar;
     int ice_enabled;
+    int transport_mode;
+
+    char display_name[256];
+    char local_uri[256];
+    char remote_pai_name[256];
 
     pjsua_call_id last_state_call_id;
     int last_state_phase;
@@ -751,6 +756,11 @@ static pj_str_t resolve_call_peer(const VoxaShim *shim,
                                           sizeof(prefix_buf));
     }
 
+    if (!has_name && shim->remote_pai_name[0] != '\0') {
+        copy_string(prefix_buf, sizeof(prefix_buf), shim->remote_pai_name);
+        has_name = 1;
+    }
+
     has_uri = extract_angle_uri(uri_src, uri_buf, sizeof(uri_buf));
     if (!has_uri && uri_src != &ci->remote_info) {
         has_uri = extract_angle_uri(&ci->remote_info, uri_buf, sizeof(uri_buf));
@@ -763,6 +773,105 @@ static pj_str_t resolve_call_peer(const VoxaShim *shim,
         copy_string(out, cap, uri_buf);
     }
     return pj_str(out);
+}
+
+static int has_transport_param(const char *uri) {
+    const char *needle = ";transport=";
+    size_t needle_len = strlen(needle);
+    const char *p;
+
+    if (uri == NULL) {
+        return 0;
+    }
+    for (p = uri; *p != '\0'; ++p) {
+        if (pj_ansi_strnicmp(p, needle, needle_len) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static const char *apply_default_transport(const VoxaShim *shim,
+                                           const char *target_uri,
+                                           char *buf, size_t cap) {
+    int written;
+
+    if (shim == NULL || target_uri == NULL || buf == NULL || cap == 0) {
+        return target_uri;
+    }
+    if (shim->transport_mode != VOXA_TRANSPORT_TCP ||
+        has_transport_param(target_uri)) {
+        return target_uri;
+    }
+    written = snprintf(buf, cap, "%s;transport=tcp", target_uri);
+    if (written < 0 || (size_t)written >= cap) {
+        return target_uri;
+    }
+    return buf;
+}
+
+static int extract_pai_display_name(const pjsip_msg *msg,
+                                    char *dst, size_t cap) {
+    static const char *const header_names[] = {
+        "P-Asserted-Identity",
+        "Remote-Party-ID",
+    };
+    size_t i;
+
+    if (dst == NULL || cap == 0) {
+        return 0;
+    }
+    dst[0] = '\0';
+    if (msg == NULL) {
+        return 0;
+    }
+    for (i = 0; i < sizeof(header_names) / sizeof(header_names[0]); ++i) {
+        pj_str_t hname = pj_str((char *)header_names[i]);
+        const pjsip_hdr *hdr =
+            (const pjsip_hdr *)pjsip_msg_find_hdr_by_name(msg, &hname, NULL);
+
+        if (hdr != NULL && hdr->type == PJSIP_H_OTHER) {
+            const pjsip_generic_string_hdr *ghdr =
+                (const pjsip_generic_string_hdr *)hdr;
+            if (extract_display_prefix(&ghdr->hvalue, dst, cap)) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int update_remote_pai_from_msg(VoxaShim *shim, const pjsip_msg *msg) {
+    char parsed[256];
+
+    if (shim == NULL || msg == NULL) {
+        return 0;
+    }
+    if (!extract_pai_display_name(msg, parsed, sizeof(parsed))) {
+        return 0;
+    }
+    if (strcmp(shim->remote_pai_name, parsed) == 0) {
+        return 0;
+    }
+    copy_string(shim->remote_pai_name, sizeof(shim->remote_pai_name), parsed);
+    return 1;
+}
+
+static int update_remote_pai_from_event(VoxaShim *shim, pjsip_event *e) {
+    const pjsip_msg *msg = NULL;
+
+    if (shim == NULL || e == NULL) {
+        return 0;
+    }
+    if (e->type == PJSIP_EVENT_TSX_STATE &&
+        e->body.tsx_state.type == PJSIP_EVENT_RX_MSG &&
+        e->body.tsx_state.src.rdata != NULL) {
+        msg = e->body.tsx_state.src.rdata->msg_info.msg;
+    } else if (e->type == PJSIP_EVENT_RX_MSG &&
+               e->body.rx_msg.rdata != NULL) {
+        msg = e->body.rx_msg.rdata->msg_info.msg;
+    }
+    return update_remote_pai_from_msg(shim, msg);
 }
 
 static void emit_call_idle(VoxaShim *shim) {
@@ -910,6 +1019,7 @@ static void voxa_on_call_state(pjsua_call_id call_id, pjsip_event *e) {
             shim->last_state_phase = -1;
             shim->last_state_has_video = -1;
             shim->last_state_peer[0] = '\0';
+            shim->remote_pai_name[0] = '\0';
             peer = resolve_call_peer(shim, &ci, peer_buf, sizeof(peer_buf));
             emit_event_pjstr(shim, VOXA_EV_CALL_ENDED,
                              (int)ci.last_status, 0, 0,
@@ -921,10 +1031,42 @@ static void voxa_on_call_state(pjsua_call_id call_id, pjsip_event *e) {
     if (call_id != shim->active_call_id) {
         return;
     }
+    update_remote_pai_from_event(shim, e);
     switch (ci.state) {
     case PJSIP_INV_STATE_CALLING:
         phase = VOXA_CALL_DIALING;
         break;
+    case PJSIP_INV_STATE_EARLY:
+    case PJSIP_INV_STATE_INCOMING:
+        phase = VOXA_CALL_RINGING;
+        break;
+    case PJSIP_INV_STATE_CONFIRMED:
+        phase = VOXA_CALL_CONFIRMED;
+        break;
+    default:
+        return;
+    }
+    emit_call_state_once(shim, &ci, phase);
+}
+
+static void voxa_on_call_tsx_state(pjsua_call_id call_id,
+                                   pjsip_transaction *tsx,
+                                   pjsip_event *e) {
+    VoxaShim *shim = g_shim;
+    pjsua_call_info ci;
+    int phase;
+
+    PJ_UNUSED_ARG(tsx);
+    if (shim == NULL || call_id != shim->active_call_id) {
+        return;
+    }
+    if (!update_remote_pai_from_event(shim, e)) {
+        return;
+    }
+    if (pjsua_call_get_info(call_id, &ci) != PJ_SUCCESS) {
+        return;
+    }
+    switch (ci.state) {
     case PJSIP_INV_STATE_EARLY:
     case PJSIP_INV_STATE_INCOMING:
         phase = VOXA_CALL_RINGING;
@@ -947,7 +1089,6 @@ static void voxa_on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id,
     int has_video;
 
     PJ_UNUSED_ARG(acc_id);
-    PJ_UNUSED_ARG(rdata);
     if (shim == NULL) {
         return;
     }
@@ -967,6 +1108,11 @@ static void voxa_on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id,
     shim->active_call_id = call_id;
     shim->mic_muted = 0;
     shim->camera_enabled = 1;
+    shim->remote_pai_name[0] = '\0';
+    if (rdata != NULL) {
+        update_remote_pai_from_msg(shim, rdata->msg_info.msg);
+    }
+    peer = resolve_call_peer(shim, &ci, peer_buf, sizeof(peer_buf));
     has_video = (ci.rem_vid_cnt > 0 && shim->video_enabled) ? 1 : 0;
 
     shim->last_state_call_id = call_id;
@@ -1195,6 +1341,11 @@ int voxa_shim_init(
     shim->video_enabled = cfg->video_enabled ? 1 : 0;
     shim->is_registrar = cfg->is_registrar ? 1 : 0;
     shim->ice_enabled = cfg->ice_enabled ? 1 : 0;
+    shim->transport_mode = cfg->transport_mode;
+    copy_string(shim->display_name, sizeof(shim->display_name),
+                cfg->display_name != NULL ? cfg->display_name : "");
+    shim->local_uri[0] = '\0';
+    shim->remote_pai_name[0] = '\0';
     shim->last_state_call_id = PJSUA_INVALID_ID;
     shim->last_state_phase = -1;
     shim->last_state_has_video = -1;
@@ -1220,6 +1371,7 @@ int voxa_shim_init(
     ua_cfg.cb.on_reg_state2 = &voxa_on_reg_state2;
     ua_cfg.cb.on_incoming_call = &voxa_on_incoming_call;
     ua_cfg.cb.on_call_state = &voxa_on_call_state;
+    ua_cfg.cb.on_call_tsx_state = &voxa_on_call_tsx_state;
     ua_cfg.cb.on_call_media_state = &voxa_on_call_media_state;
     ua_cfg.cb.on_call_sdp_created = &voxa_on_call_sdp_created;
     ua_cfg.cb.on_pager = &voxa_on_pager;
@@ -1240,6 +1392,8 @@ int voxa_shim_init(
     }
     pjsip_cfg()->endpt.allow_port_in_fromto_hdr =
         shim->is_registrar ? PJ_FALSE : PJ_TRUE;
+    pjsip_cfg()->endpt.disable_tcp_switch =
+        (shim->transport_mode == VOXA_TRANSPORT_UDP) ? PJ_TRUE : PJ_FALSE;
     pjsip_cfg()->endpt.use_compact_form = PJ_TRUE;
     {
         pj_bool_t has_te = PJ_FALSE;
@@ -1397,6 +1551,10 @@ int voxa_shim_init(
         }
         if (tcp_status == PJ_SUCCESS) {
             shim->tcp_transport_id = tcp_id;
+        } else if (shim->transport_mode == VOXA_TRANSPORT_TCP) {
+            set_status_error(err_buf, err_cap, "creating TCP transport failed",
+                             tcp_status);
+            goto on_error;
         } else {
             PJ_LOG(2, ("voxa-pjsip",
                        "Unable to create TCP SIP transport (status=%d); "
@@ -1419,7 +1577,12 @@ int voxa_shim_init(
 
         pjsua_acc_config_default(&acc_cfg);
         acc_cfg.id = pj_str(acc_id_uri);
-        snprintf(reg_uri, sizeof(reg_uri), "sip:%s", domain_part);
+        if (shim->transport_mode == VOXA_TRANSPORT_TCP) {
+            snprintf(reg_uri, sizeof(reg_uri), "sip:%s;transport=tcp",
+                     domain_part);
+        } else {
+            snprintf(reg_uri, sizeof(reg_uri), "sip:%s", domain_part);
+        }
         acc_cfg.reg_uri = pj_str(reg_uri);
         acc_cfg.cred_count = 1;
         acc_cfg.cred_info[0].realm = pj_str("*");
@@ -1509,6 +1672,7 @@ int voxa_shim_init(
         goto on_error;
     }
 
+    copy_string(shim->local_uri, sizeof(shim->local_uri), local_uri);
     copy_string(out_local_uri, local_uri_cap, local_uri);
     *out_shim = shim;
 
@@ -1551,6 +1715,8 @@ int voxa_shim_dial(
     char *err_buf,
     size_t err_cap
 ) {
+    char target_buf[512];
+    const char *effective_target;
     pjsua_call_setting opt;
     pjsua_call_id call_id = PJSUA_INVALID_ID;
     pj_str_t target;
@@ -1575,13 +1741,16 @@ int voxa_shim_dial(
     opt.vid_cnt = effective_video ? 1 : 0;
     opt.txt_cnt = 0;
 
-    target = pj_str((char *)target_uri);
+    effective_target = apply_default_transport(shim, target_uri, target_buf,
+                                               sizeof(target_buf));
+    target = pj_str((char *)effective_target);
     shim->mic_muted = 0;
     shim->camera_enabled = effective_video ? 1 : 0;
     shim->last_state_call_id = PJSUA_INVALID_ID;
     shim->last_state_phase = -1;
     shim->last_state_has_video = -1;
     shim->last_state_peer[0] = '\0';
+    shim->remote_pai_name[0] = '\0';
 
     status = pjsua_call_make_call(shim->acc_id, &target, &opt, NULL, NULL,
                                   &call_id);
@@ -1654,7 +1823,25 @@ int voxa_shim_accept(
     opt.vid_cnt = effective_video ? 1 : 0;
     opt.txt_cnt = 0;
 
-    status = pjsua_call_answer2(shim->active_call_id, &opt, 200, NULL, NULL);
+    if (shim->display_name[0] != '\0' && shim->local_uri[0] != '\0') {
+        char pai_val[512];
+        pjsua_msg_data msg_data;
+        pjsip_generic_string_hdr pai_hdr;
+        pj_str_t hname = pj_str("P-Asserted-Identity");
+        pj_str_t hvalue;
+
+        format_name_addr(pai_val, sizeof(pai_val), shim->display_name,
+                         shim->local_uri);
+        hvalue = pj_str(pai_val);
+        pjsua_msg_data_init(&msg_data);
+        pjsip_generic_string_hdr_init2(&pai_hdr, &hname, &hvalue);
+        pj_list_push_back(&msg_data.hdr_list, &pai_hdr);
+        status = pjsua_call_answer2(shim->active_call_id, &opt, 200, NULL,
+                                    &msg_data);
+    } else {
+        status = pjsua_call_answer2(shim->active_call_id, &opt, 200, NULL,
+                                    NULL);
+    }
     if (status != PJ_SUCCESS) {
         set_status_error(err_buf, err_cap, "answering call failed", status);
         return -1;
@@ -1779,6 +1966,8 @@ int voxa_shim_send_message(
     char *err_buf,
     size_t err_cap
 ) {
+    char target_buf[512];
+    const char *effective_target;
     pj_str_t to;
     pj_str_t mime;
     pj_str_t content;
@@ -1791,7 +1980,9 @@ int voxa_shim_send_message(
     if (markdown == NULL) {
         markdown = "";
     }
-    to = pj_str((char *)target_uri);
+    effective_target = apply_default_transport(shim, target_uri, target_buf,
+                                               sizeof(target_buf));
+    to = pj_str((char *)effective_target);
     mime = pj_str("text/plain");
     content = pj_str((char *)markdown);
     status = pjsua_im_send(shim->acc_id, &to, &mime, &content, NULL, NULL);

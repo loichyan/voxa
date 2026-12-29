@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use voxa_core::{
     AccountConfig, CallPhase, Config, FrameSlot, MediaConfig, NatConfig, SipBackend, SipCommand,
-    SipEvent,
+    SipEvent, SipTransport,
 };
 use voxa_sip::PjsipEngine;
 
@@ -14,6 +14,7 @@ struct PeerArgs {
     peer_uri: Option<String>,
     mode: String,
     display_name: String,
+    transport: SipTransport,
     timeout_secs: u64,
 }
 
@@ -22,6 +23,7 @@ fn parse_args() -> Result<PeerArgs, String> {
     let mut peer_uri = env::var("VOXA_PEER_URI").ok();
     let mut mode = env::var("VOXA_PEER_MODE").ok();
     let mut display_name = env::var("VOXA_PEER_NAME").ok();
+    let mut transport = env::var("VOXA_PEER_TRANSPORT").ok();
     let mut timeout_secs = env::var("VOXA_PEER_TIMEOUT_SECS").ok();
 
     let mut args = env::args().skip(1);
@@ -42,11 +44,12 @@ fn parse_args() -> Result<PeerArgs, String> {
             "--peer" => peer_uri = Some(take_value("--peer")?),
             "--mode" => mode = Some(take_value("--mode")?),
             "--name" | "--display-name" => display_name = Some(take_value("--display-name")?),
+            "--transport" => transport = Some(take_value("--transport")?),
             "--timeout-secs" => timeout_secs = Some(take_value("--timeout-secs")?),
             "--help" | "-h" => {
                 return Err(
                     "usage: headless_peer --port <udp-port> [--peer <uri>] [--mode <mode>] \
-[--display-name <name>] [--timeout-secs <secs>]"
+[--display-name <name>] [--transport auto|udp|tcp] [--timeout-secs <secs>]"
                         .to_string(),
                 );
             }
@@ -64,11 +67,19 @@ fn parse_args() -> Result<PeerArgs, String> {
         .parse::<u64>()
         .map_err(|err| format!("invalid timeout: {err}"))?;
 
+    let transport = match transport.as_deref().unwrap_or("auto") {
+        "auto" => SipTransport::Auto,
+        "udp" => SipTransport::Udp,
+        "tcp" => SipTransport::Tcp,
+        other => return Err(format!("invalid transport: {other} (expected auto|udp|tcp)")),
+    };
+
     Ok(PeerArgs {
         port,
         peer_uri: peer_uri.filter(|value| !value.is_empty()),
         mode: mode.unwrap_or_else(|| "echo_answer_video".to_string()),
         display_name: display_name.unwrap_or_else(|| "voxa-peer".to_string()),
+        transport,
         timeout_secs,
     })
 }
@@ -118,7 +129,8 @@ fn main() -> ExitCode {
     let config = Config {
         display_name: args.display_name,
         bind_port: args.port,
-        account: AccountConfig::Direct,
+        transport: args.transport,
+        account: AccountConfig::direct(),
         media: MediaConfig {
             null_audio: true,
             colorbar_video: true,

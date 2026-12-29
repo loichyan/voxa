@@ -1,5 +1,5 @@
-use std::io::{BufRead, BufReader};
-use std::net::UdpSocket;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, UdpSocket};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use voxa_core::{
     AccountConfig, CallPhase, Config, FrameSlot, MediaConfig, NatConfig, SipBackend, SipCommand,
-    SipError, SipEvent,
+    SipError, SipEvent, SipTransport,
 };
 use voxa_sip::PjsipEngine;
 
@@ -164,7 +164,8 @@ fn test_config(port: u16) -> Config {
     Config {
         display_name: "voxa-sip-test".to_string(),
         bind_port: port,
-        account: AccountConfig::Direct,
+        transport: SipTransport::Auto,
+        account: AccountConfig::direct(),
         media: MediaConfig {
             null_audio: true,
             colorbar_video: true,
@@ -700,4 +701,82 @@ fn failed_dial_and_idle_hangup_emit_idle_call_state() {
     wait_event(&engine, Duration::from_secs(5), |event| {
         matches!(event, SipEvent::CallStateChanged(None))
     });
+}
+
+#[test]
+fn tcp_transport_and_pai_display_name_sync() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock TCP UAS");
+    let mock_port = listener.local_addr().expect("mock UAS addr").port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept TCP INVITE");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("set read timeout");
+        let mut buf = vec![0u8; 4096];
+        let mut raw = String::new();
+        while !raw.contains("\r\n\r\n") {
+            let n = stream.read(&mut buf).expect("read INVITE bytes");
+            assert!(n > 0, "unexpected EOF reading INVITE");
+            raw.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        let header_value = |long: &str, short: &str| -> String {
+            raw.lines()
+                .find_map(|line| {
+                    let (name, val) = line.split_once(':')?;
+                    if name.trim().eq_ignore_ascii_case(long)
+                        || (!short.is_empty() && name.trim().eq_ignore_ascii_case(short))
+                    {
+                        Some(val.trim().to_string())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default()
+        };
+        let via = header_value("Via", "v");
+        let from = header_value("From", "f");
+        let to = header_value("To", "t");
+        let call_id = header_value("Call-ID", "i");
+        let cseq = header_value("CSeq", "");
+        let resp = format!(
+            "SIP/2.0 180 Ringing\r\n\
+Via: {via}\r\n\
+From: {from}\r\n\
+To: {to};tag=mock-uas\r\n\
+Call-ID: {call_id}\r\n\
+CSeq: {cseq}\r\n\
+Contact: <sip:127.0.0.1:{mock_port};transport=tcp>\r\n\
+P-Asserted-Identity: \"Bob PAI\" <sip:1002@127.0.0.1>\r\n\
+Content-Length: 0\r\n\
+\r\n"
+        );
+        stream.write_all(resp.as_bytes()).expect("write 180 Ringing");
+        stream.flush().expect("flush 180 Ringing");
+        thread::sleep(Duration::from_millis(200));
+    });
+
+    let mut cfg = test_config(free_udp_port());
+    cfg.transport = SipTransport::Tcp;
+    let engine = PjsipEngine::start(cfg).expect("start TCP engine");
+    engine
+        .send(SipCommand::Dial {
+            target_uri: format!("sip:1002@127.0.0.1:{mock_port}"),
+            with_video: false,
+        })
+        .expect("send TCP dial");
+
+    let event = wait_event(&engine, Duration::from_secs(10), |ev| {
+        matches!(
+            ev,
+            SipEvent::CallStateChanged(Some(call))
+                if call.phase == CallPhase::Ringing && call.peer_uri.contains("Bob PAI")
+        )
+    });
+    assert!(matches!(
+        event,
+        SipEvent::CallStateChanged(Some(call)) if call.peer_uri.contains("Bob PAI")
+    ));
+    let _ = engine.send(SipCommand::HangupOrReject);
+    drop(engine);
+    server.join().expect("mock UAS thread");
 }
